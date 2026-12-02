@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+:root {
+  --nc-navy: #0f172a;
+  --nc-blue: #2563eb;
+  --nc-blue-hover: #1d4ed8;
+  --nc-cyan: #06b6d4;
+  --nc-bg: #f8fafc;
+  --nc-surface: #ffffff;
+  --nc-border: #e2e8f0;
+}
+
+body {
+  font-family: var(--font-vietnam), sans-serif;
+  background-color: var(--nc-bg);
+  color: var(--nc-navy);
+}
+
+h1, h2, h3, h4, .font-heading {
+  font-family: var(--font-jakarta), sans-serif;
+}

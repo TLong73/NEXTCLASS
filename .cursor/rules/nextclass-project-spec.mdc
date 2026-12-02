@@ -1,0 +1,54 @@
+---
+description: Mô hình kinh doanh, phạm vi nghiệp vụ và hệ thiết kế NextClass. Áp dụng cho mọi thay đổi trong dự án.
+alwaysApply: true
+---
+
+# PROJECT SPECIFICATION: NEXTCLASS EDTECH
+
+## 1. Tổng quan Doanh nghiệp & Sản phẩm
+- **Tên công ty:** Công ty TNHH Công nghệ Giáo dục NextClass
+- **Thương hiệu sản phẩm:** NextClass (1 sản phẩm hợp nhất gồm 2 phân hệ: **NextClass Grade** và **NextClass Classroom**).
+- **Đối tượng khách hàng:** Giáo viên dạy thêm tự do (đặc biệt khối Tự nhiên: Toán, Lý, Hóa quy mô 30–80 học sinh), tổ chuyên môn và cơ sở bồi dưỡng quy mô nhỏ.
+- **Thông điệp cốt lõi:** "Ít thao tác thủ công hơn. Nhiều thời gian cho chuyên môn hơn."
+
+## 2. Kiến trúc hệ thống: "2 trong 1" & Sẵn sàng Multi-tenant White-label
+- **Cấu trúc dự án (Next.js App Router + TypeScript + Tailwind CSS + Shadcn/UI):**
+  1. Route `/` (Web 1): Trang Landing Page B2B SaaS giới thiệu Công ty TNHH Công nghệ Giáo dục NextClass, bảng tính năng, bảng giá và công cụ tạo link Demo tức thì.
+  2. Route `/demo` (Web 2): Ứng dụng quản lý lớp & chấm bài chạy thật với dữ liệu giả lập (Mock Data) tiếng Việt, hỗ trợ cá nhân hóa qua URL query params (`?gv=Tên+Giáo+Viên&mon=Môn+Học&color=Mã+Màu`).
+- **Tầm nhìn mở rộng (Database-ready):** Kiến trúc dữ liệu được thiết kế phân tách theo `tenant_id` (mỗi giáo viên một không gian riêng, định tuyến theo `custom_domain` hoặc `subdomain` qua `middleware.ts` khi nối Supabase ở giai đoạn sau).
+
+## 3. Quy tắc nghiệp vụ BẮT BUỘC (Scope Guardrails)
+- **KHÔNG làm tính năng upload/đọc file PDF, Word hay render công thức LaTeX:** Giáo viên vẫn gửi đề PDF qua nhóm Zalo như thói quen cũ. Hệ thống chỉ cung cấp **Phiếu trả lời điện tử (Online Answer Sheet)** để học sinh nhập đáp án trên điện thoại.
+- **Chuẩn chấm điểm 3 phần GDPT 2026 (Phân hệ NextClass Grade):**
+  - Phần I (Trắc nghiệm 4 lựa chọn A/B/C/D): Chia đều điểm.
+  - Phần II (Trắc nghiệm Đúng/Sai - mỗi câu 4 ý a, b, c, d): Tính điểm lũy tiến chuẩn Bộ GD&ĐT (đúng 1 ý = 0.1đ, 2 ý = 0.25đ, 3 ý = 0.5đ, 4 ý = 1.0đ).
+  - Phần III (Trả lời ngắn - điền số): Chuẩn hóa chuỗi nhập vào (chấp nhận cả dấu phẩy `,` và dấu chấm `.` thập phân, tự động trim khoảng trắng).
+- **Chấm lai 2 trong 1:** Giáo viên không đưa file đề lên web. Modal tạo đề bật/tắt Phần I–III và Phần tự luận (thang điểm từng câu + 1 ảnh lời giải mẫu). Học sinh nộp một link `/nop-bai/[slug]`: tô trắc nghiệm và tối đa 3 ảnh trang vở. Trắc nghiệm chấm bằng code. Tự luận chỉ đối chiếu ảnh bài làm với lời giải mẫu; giáo viên sửa điểm đề xuất rồi copy một phiếu 4:5 gộp cả hai phần.
+- **Xuất ảnh gửi Zalo 1 chạm (Phân hệ NextClass Classroom & Grade):**
+  - Thẻ DOM tỷ lệ dọc 4:5. Mọi ảnh đều có chân trang: `"Hệ thống quản lý lớp học của [Tên Lớp/GV] • Vận hành bởi NextClass"`.
+  - Hook dùng chung `src/hooks/useCopyCardImage.ts` (`html-to-image`, `pixelRatio: 2`, `cacheBust: true`):
+    - `copyImageToClipboard(elementRef)`: `toBlob`, ghi clipboard bằng `navigator.clipboard.write([new ClipboardItem({ "image/png": blobPromise })])` — truyền `Promise<Blob>` trực tiếp để tương thích Chrome, Edge, Zalo PC và Safari iPhone/iPad. Nếu thiết bị không hỗ trợ, tự fallback tải file PNG.
+    - `downloadCardImage(elementRef, fileName)`: `toPng` khi giáo viên cần lưu trữ.
+  - Nút chính **"Copy ảnh gửi Zalo"** (nền `#2563EB`, icon Copy). Thành công trong 3 giây: **"Đã copy! Mở Zalo và bấm Dán"** (icon Check, nền xanh lá) kèm toast hướng dẫn. Nút phụ **"Tải ảnh"** (icon Download, viền `#E2E8F0`, nền trắng).
+  - Mã VietQR trên thiệp học phí đi qua proxy `GET /api/vietqr` (`src/app/api/vietqr/route.ts`): server fetch `https://img.vietqr.io/image/{bankId}-{accountNo}-compact2.png` rồi trả buffer ảnh với `Access-Control-Allow-Origin: *`. Thẻ `<img>` trỏ về `/api/vietqr` để `html-to-image` không bị CORS làm trắng khung QR.
+
+## 4. Hệ thống Thiết kế (Minimalist B2B SaaS)
+- **Phong cách:** Sạch sẽ, ưu tiên hiệu suất, viền mảnh 1px thay cho bóng đổ nặng (phong cách Linear / Stripe). Tối ưu Mobile-first (80% thao tác trên điện thoại).
+- **Bảng màu chuẩn:**
+  - Primary (Navy): `#0F172A` (Slate 900) và `#1E3A8A` (Blue 900)
+  - Accent (Electric Blue): `#2563EB` (Hover: `#1D4ED8`)
+  - Highlight (Cyan): `#06B6D4`
+  - Background: `#F8FAFC` | Surface Card: `#FFFFFF` | Border: `#E2E8F0`
+- **Typography (`next/font/google`, subset `vietnamese`):** `Plus Jakarta Sans` (Tiêu đề, số liệu) + `Be Vietnam Pro` (Nội dung).
+- **Logo NextClass:** Wordmark tối giản kết hợp biểu tượng hình học (chữ N cách điệu lồng mũi tên tiến tới / dấu tích sắc cạnh). Tuyệt đối KHÔNG dùng hình sách vở, mũ cử nhân hay bóng đèn.
+
+## 5. Mô hình kinh doanh & Bảng giá theo Năm học (12 tháng)
+- **Nguyên tắc thanh toán:** Không thu phí tự động hằng tháng. Triển khai theo **Hợp đồng dịch vụ năm học (12 tháng)**, thanh toán trọn gói qua chuyển khoản ngân hàng.
+- **Phễu chuyển đổi 2 bước:**
+  1. **Dùng thử 7 ngày miễn phí trên lớp thật:** Cấp ngay tài khoản dùng thử trên tên miền phụ `tengv.nextclass.vn` (chưa mua tên miền `.vn` ở bước này).
+  2. **Ký hợp đồng 1 năm sau 7 ngày:** Khi giáo viên hài lòng, xuất Hợp đồng dịch vụ 12 tháng; sau khi nhận chuyển khoản mới mua tên miền riêng `.vn` trỏ vào tài khoản hiện tại và giữ nguyên 100% dữ liệu.
+- **Bảng giá chính thức:**
+  - **Gói NextClass Classroom:** **3.500.000đ / năm đầu** (~290k/tháng) • Gia hạn từ năm thứ 2: **1.500.000đ / năm** • Tên miền phụ `tengv.nextclass.vn` • Tối đa 2 lớp (80 học sinh) • Điểm danh 1 chạm, quản lý ca học, xuất & copy thiệp học phí VietQR gửi Zalo.
+  - **Gói NextClass Pro (Khuyên dùng / Chủ lực):** **5.500.000đ / năm đầu** (~458k/tháng) • Gia hạn từ năm thứ 2: **2.200.000đ / năm** • **Tặng kèm tên miền riêng `.vn` năm đầu** (`toanthayhung.vn`) • Không giới hạn lớp (tối đa 250 học sinh) • Toàn bộ gói Classroom + Chấm phiếu 3 phần GDPT 2026 + Xuất & copy phiếu báo điểm ảnh Zalo.
+- **Schema:** `supabase/schema.sql` — bảng `tenants` quản lý `plan_tier`, `trial_ends_at` (7 ngày) và `subscription_ends_at` (chu kỳ hợp đồng 12 tháng). Modal đăng ký: `src/components/TrialRegisterModal.tsx`.
+- **Học phí lớp (`billing_mode`):** mặc định `postpaid` — `(present + unexcused) × đơn giá`. `prepaid_monthly` — 8 buổi dự kiến × đơn giá, trừ nghỉ có phép tháng trước chưa học bù. `session_package` — `package_size` (mặc định 8) và `class_enrollments.remaining_sessions`: có mặt hoặc nghỉ không phép trừ 1, nghỉ có phép giữ nguyên; thiệp nạp gói = `package_size × đơn giá`. Số tiền trên thiệp là số gửi vào `/api/vietqr`.
