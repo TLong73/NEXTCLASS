@@ -1,93 +1,170 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { TrialRegisterModal } from "@/components/TrialRegisterModal";
-import type { TodayStatus } from "@/lib/billing";
-import { DEFAULT_ACCENT, DEFAULT_SUBJECT, DEFAULT_TEACHER, parseAccent } from "@/lib/format";
-import { mockAttemptsFor, type DemoAttempt } from "@/data/mockDemoData";
+import { DEFAULT_ACCENT, parseAccent } from "@/lib/format";
+import { useClassRoom } from "@/lib/classStore";
 import { DemoHeader } from "@/components/demo/DemoHeader";
 import { TabNav, type DemoTab } from "@/components/demo/TabNav";
-import { AttendancePanel } from "@/components/demo/AttendancePanel";
+import { ClassroomBoard } from "@/components/demo/ClassroomBoard";
 import { GradePanel } from "@/components/demo/GradePanel";
-import { ScoreCardPanel } from "@/components/demo/ScoreCardPanel";
 import { TuitionPanel } from "@/components/demo/TuitionPanel";
+import { GuideCard, HelpDialog, WelcomeModal } from "@/components/demo/WorkspaceChrome";
 
 export function DemoApp() {
   const searchParams = useSearchParams();
-  const teacher = searchParams.get("gv")?.trim() || DEFAULT_TEACHER;
-  const subject = searchParams.get("mon")?.trim() || DEFAULT_SUBJECT;
   const accent = parseAccent(searchParams.get("color") ?? DEFAULT_ACCENT);
-  const [tab, setTab] = useState<DemoTab>("attendance");
-  const [classId, setClassId] = useState("12a1");
-  const [today, setToday] = useState<Record<string, TodayStatus>>({});
-  const [live, setLive] = useState<DemoAttempt[]>([]);
+  const room = useClassRoom();
+  const [tab, setTab] = useState<DemoTab>("classroom");
+  const [classId, setClassId] = useState("");
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [offerOpen, setOfferOpen] = useState(false);
+  const profile = room.state.profile;
+  const teacher = profile?.teacherName || "";
+  const subject = profile?.subject || "Toán";
+  const selected = room.state.classes.find((item) => item.id === classId) ?? room.state.classes[0];
+  const students = selected ? room.studentsFor(selected.id) : [];
 
-  const attempts = useMemo(
-    () => [...live.filter((item) => item.classId === classId), ...mockAttemptsFor(classId)],
-    [classId, live],
-  );
+  useEffect(() => {
+    if (!room.state.classes.some((item) => item.id === classId)) {
+      setClassId(room.state.classes[0]?.id ?? "");
+    }
+  }, [room.state.classes, classId]);
+
+  if (!room.ready) return <div className="min-h-screen bg-[#F8FAFC]" />;
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
-      <div className="md:grid md:grid-cols-[232px_minmax(0,1fr)]">
-      <TabNav tab={tab} accent={accent} onChange={setTab} placement="side" />
-      <div className="min-w-0">
-        <TrialStatusBar />
-        <DemoHeader teacher={teacher} subject={subject} accent={accent} />
-        <main className="mx-auto w-full max-w-5xl px-4 py-4 pb-28 md:px-8 md:pb-10">
-          {tab === "attendance" ? (
-            <AttendancePanel
-              classId={classId}
-              onClassId={setClassId}
-              today={today}
-              onToday={(studentId, status) =>
-                setToday((current) => ({ ...current, [`${classId}:${studentId}`]: status }))
-              }
-            />
-          ) : null}
-          {tab === "grade" ? (
-            <GradePanel
-              classId={classId}
-              accent={accent}
-              attempts={attempts}
-              onAttempt={(attempt) => setLive((current) => [attempt, ...current])}
-            />
-          ) : null}
-          {tab === "score" ? (
-            <ScoreCardPanel teacher={teacher} subject={subject} accent={accent} attempts={attempts} />
-          ) : null}
-          {tab === "tuition" ? (
-            <TuitionPanel classId={classId} teacher={teacher} subject={subject} accent={accent} today={today} />
-          ) : null}
-        </main>
-      </div>
+      <div className="md:grid md:grid-cols-[240px_minmax(0,1fr)]">
+        <TabNav tab={tab} accent={accent} onChange={setTab} placement="side" onHelp={() => setHelpOpen(true)} onSample={() => room.loadSample()} />
+        <div className="min-w-0">
+          <OfferMarquee open={offerOpen} onOpen={() => setOfferOpen(true)} onClose={() => setOfferOpen(false)} />
+          <DemoHeader teacher={teacher} subject={subject} accent={accent} onProfile={(next) => room.setProfile({ teacherName: next.teacher, subject: next.subject })} />
+          <div className="flex gap-2 px-4 pt-3 md:hidden">
+            <button type="button" onClick={() => setHelpOpen(true)} className="h-9 rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs font-semibold">
+              ? Hướng dẫn sử dụng
+            </button>
+            <button type="button" onClick={() => room.loadSample()} className="h-9 rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs font-semibold text-[#475569]">
+              Nạp nhanh lớp mẫu
+            </button>
+          </div>
+          <main className="mx-auto w-full max-w-5xl px-4 py-4 pb-28 md:px-8 md:pb-10">
+            {tab === "classroom" ? (
+              <ClassroomBoard
+                classes={room.state.classes}
+                students={room.state.students}
+                attendance={room.state.attendance}
+                showGuide={room.state.classes.length === 0 && !room.state.dismissedGuides.includes("classroom")}
+                showStudentGuide={!room.state.dismissedGuides.includes("students")}
+                onDismissGuide={() => room.dismissGuide("classroom")}
+                onDismissStudentGuide={() => room.dismissGuide("students")}
+                onSaveClass={room.saveClass}
+                onDeleteClass={room.deleteClass}
+                onAddStudents={room.addStudents}
+                onSaveStudent={room.saveStudent}
+                onDeleteStudent={room.deleteStudent}
+                onStatus={room.setStatus}
+                onMarkAll={(id, date, studentIds) => room.markAll(id, date, studentIds, "present")}
+              />
+            ) : null}
+            {tab === "grade" ? (
+              selected ? (
+                <GradePanel
+                  classId={selected.id}
+                  onClassId={setClassId}
+                  classOptions={room.state.classes}
+                  classLabel={selected.name}
+                  subject={subject}
+                  teacher={teacher}
+                  students={students}
+                  exams={room.state.exams.filter((item) => item.classId === selected.id)}
+                  attempts={room.state.attempts.filter((item) => item.classId === selected.id)}
+                  showGuide={!room.state.dismissedGuides.includes("grade")}
+                  onDismissGuide={() => room.dismissGuide("grade")}
+                  onSaveExam={room.saveExam}
+                  onAttempt={room.addAttempt}
+                />
+              ) : (
+                <div className="space-y-3">
+                  <GuideCard
+                    title="Chưa có lớp để chấm"
+                    body="Sang Lớp học & Điểm danh, bấm + Thêm lớp & Ca học trước. Có lớp rồi hãy tạo bài kiểm tra."
+                    onDismiss={() => room.dismissGuide("grade")}
+                  />
+                  <button type="button" onClick={() => setTab("classroom")} className="h-10 rounded-lg bg-[#2563EB] px-3 text-sm font-semibold text-white">
+                    Sang Lớp học & Điểm danh
+                  </button>
+                </div>
+              )
+            ) : null}
+            {tab === "tuition" ? (
+              <div className="space-y-3">
+                {!selected || students.length === 0 ? (
+                  <>
+                    {!room.state.dismissedGuides.includes("tuition") ? (
+                      <GuideCard
+                        title="Phiếu chi phí cần có lớp và học sinh"
+                        body="Thêm lớp, thêm học sinh và điểm danh trước. Sau đó quay lại đây để lập phiếu và mã VietQR."
+                        onDismiss={() => room.dismissGuide("tuition")}
+                      />
+                    ) : null}
+                    <button type="button" onClick={() => setTab("classroom")} className="h-10 rounded-lg bg-[#2563EB] px-3 text-sm font-semibold text-white">
+                      Về Lớp học & Điểm danh
+                    </button>
+                  </>
+                ) : (
+                  <TuitionPanel
+                    classId={selected.id}
+                    classes={room.state.classes}
+                    onClassId={setClassId}
+                    onSaveClass={room.saveClass}
+                    teacher={teacher}
+                    attendance={room.state.attendance}
+                    students={students}
+                    payments={room.state.payments}
+                    paymentSetup={room.state.paymentSetup}
+                    onPaymentSetup={room.setPaymentSetup}
+                    onTogglePaid={(input) => room.togglePaid({ ...input, classId: selected.id })}
+                  />
+                )}
+              </div>
+            ) : null}
+          </main>
+        </div>
       </div>
       <TabNav tab={tab} accent={accent} onChange={setTab} placement="bottom" />
+      {helpOpen ? <HelpDialog onClose={() => setHelpOpen(false)} /> : null}
+      {!profile ? (
+        <WelcomeModal
+          initialName={searchParams.get("gv")?.trim() || ""}
+          initialSubject={searchParams.get("mon")?.trim() || "Toán"}
+          onStart={room.setProfile}
+          onSample={() => room.loadSample()}
+        />
+      ) : null}
     </div>
   );
 }
 
-function TrialStatusBar() {
-  const [open, setOpen] = useState(false);
-
+function OfferMarquee({ open, onOpen, onClose }: { open: boolean; onOpen: () => void; onClose: () => void }) {
+  const text = "Ưu đãi năm học mới: Tặng miễn phí tên miền riêng .vn trị giá 450.000đ khi đăng ký gói NextClass Pro";
   return (
     <>
-      <div className="border-b border-[#A5F3FC] bg-[#ECFEFF]">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-2 px-4 py-2 sm:flex-row sm:items-center sm:justify-between md:px-8">
-          <p className="text-xs leading-5 text-[#0F172A] sm:text-sm">
-            Chế độ Dùng thử miễn phí (7 ngày trên lớp thật) • Nâng cấp gói Năm học để nhận tên miền riêng .vn
-          </p>
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            className="inline-flex w-fit shrink-0 items-center rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-          >
-            Đăng ký dùng thử thật
-          </button>
+      <div className="flex items-center border-b border-[#A5F3FC] bg-[#ECFEFF]">
+        <div className="min-w-0 flex-1 overflow-hidden py-2">
+          <div className="nc-marquee flex w-max">
+            <p className="px-8 text-sm text-[#0F172A]">{text}</p>
+            <p className="px-8 text-sm text-[#0F172A]" aria-hidden="true">
+              {text}
+            </p>
+          </div>
         </div>
+        <button type="button" onClick={onOpen} className="mr-3 shrink-0 rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]">
+          Nhận ưu đãi
+        </button>
       </div>
-      <TrialRegisterModal key={open ? "open" : "closed"} isOpen={open} onClose={() => setOpen(false)} />
+      <TrialRegisterModal key={open ? "open" : "closed"} isOpen={open} onClose={onClose} defaultPlan="pro" />
     </>
   );
 }

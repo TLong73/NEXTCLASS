@@ -54,8 +54,8 @@ export function packageBalance(stored: number, today: TodayStatus, packageSize: 
 
 /**
  * Số buổi trong mock đã tính hôm nay là "Có mặt".
- * Nghỉ có phép trừ một buổi tính phí. Nghỉ không phép vẫn tính tiền.
- * Học bù cộng thêm một buổi.
+ * Nghỉ có phép không thu tiền. Nghỉ không phép vẫn tính.
+ * Học bù trừ một buổi nghỉ có phép, không cộng thêm buổi tính phí.
  */
 export function summarizeAttendance(
   base: AttendanceBase,
@@ -72,8 +72,8 @@ export function summarizeAttendance(
   } else if (today === "unexcused") {
     attended -= 1;
     unexcused += 1;
-  } else if (today === "makeup") {
-    attended += 1;
+  } else if (today === "makeup" && excused > 0) {
+    excused -= 1;
   }
 
   const billable = attended + unexcused;
@@ -84,4 +84,23 @@ export function summarizeAttendance(
     billable,
     tuition: billable * feePerSession,
   };
+}
+
+/** Phiếu chi phí: (số buổi tính phí × đơn giá) + điều chỉnh. */
+export function quoteSlip(input: {
+  attended: number;
+  excused: number;
+  unexcused: number;
+  periodSessions: number | null;
+  billableOverride: number | null;
+  feePerSession: number;
+  adjustment: number;
+}) {
+  const attendanceTotal = Math.max(0, input.attended + input.excused + input.unexcused);
+  const periodCount = input.periodSessions ?? attendanceTotal;
+  const excused = Math.max(0, input.excused);
+  const computedBillable = Math.max(0, periodCount - excused);
+  const billable = input.billableOverride ?? computedBillable;
+  const total = Math.max(0, billable * input.feePerSession + input.adjustment);
+  return { periodCount, excused, billable, computedBillable, total };
 }

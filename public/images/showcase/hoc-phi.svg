@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000" viewBox="0 0 800 1000">
+  <rect width="800" height="1000" fill="#FFFFFF"/>
+  <rect width="800" height="14" fill="#06B6D4"/>
+  <text x="56" y="78" fill="#0F172A" font-family="Arial, sans-serif" font-size="26" font-weight="700">THÔNG BÁO CHUYÊN CẦN</text>
+  <text x="56" y="118" fill="#0F172A" font-family="Arial, sans-serif" font-size="26" font-weight="700">&amp; CHI PHÍ</text>
+  <text x="56" y="176" fill="#64748B" font-family="Arial, sans-serif" font-size="24">Lớp Toán</text>
+  <text x="56" y="220" fill="#0F172A" font-family="Arial, sans-serif" font-size="30" font-weight="700">Trần Gia Bảo</text>
+  <text x="56" y="300" fill="#475569" font-family="Arial, sans-serif" font-size="26">Số buổi đi học</text>
+  <text x="744" y="300" fill="#0F172A" font-family="Arial, sans-serif" font-size="26" font-weight="700" text-anchor="end">8</text>
+  <text x="56" y="352" fill="#475569" font-family="Arial, sans-serif" font-size="26">Nghỉ có phép được trừ</text>
+  <text x="744" y="352" fill="#0F172A" font-family="Arial, sans-serif" font-size="26" font-weight="700" text-anchor="end">1 buổi</text>
+  <text x="56" y="430" fill="#64748B" font-family="Arial, sans-serif" font-size="22" font-weight="700">TỔNG SỐ TIỀN</text>
+  <text x="56" y="490" fill="#0F172A" font-family="Arial, sans-serif" font-size="52" font-weight="700">1.200.000đ</text>
+  <rect x="270" y="560" width="260" height="260" fill="#FFFFFF" stroke="#0F172A" stroke-width="8"/>
+  <text x="400" y="708" fill="#0F172A" font-family="Arial, sans-serif" font-size="36" font-weight="700" text-anchor="middle">QR</text>
+  <text x="56" y="940" fill="#94A3B8" font-family="Arial, sans-serif" font-size="20">NextClass</text>
+</svg>

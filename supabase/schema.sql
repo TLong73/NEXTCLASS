@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS tenants (
   created_at TIMESTAMPTZ DEFAULT now()
 );
 
+-- Thiết lập QR một lần cho cả cơ sở. Mọi phiếu dùng lại, không chọn lại mỗi kỳ.
+ALTER TABLE tenants
+ADD COLUMN IF NOT EXISTS bank_bin TEXT,
+ADD COLUMN IF NOT EXISTS bank_account TEXT,
+ADD COLUMN IF NOT EXISTS custom_qr_url TEXT;
+
 CREATE TABLE IF NOT EXISTS classes (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -31,12 +37,46 @@ CREATE TABLE IF NOT EXISTS class_enrollments (
 
 -- 1. Cấu hình chế độ thu học phí cho từng lớp
 ALTER TABLE classes
-ADD COLUMN billing_mode TEXT CHECK (billing_mode IN ('postpaid', 'prepaid_monthly', 'session_package')) DEFAULT 'postpaid',
-ADD COLUMN package_size INT DEFAULT 8; -- Dùng khi billing_mode = 'session_package' (VD: gói 8 buổi hoặc 10 buổi)
+ADD COLUMN IF NOT EXISTS billing_mode TEXT CHECK (billing_mode IN ('postpaid', 'prepaid_monthly', 'session_package')) DEFAULT 'postpaid',
+ADD COLUMN IF NOT EXISTS package_size INT DEFAULT 8; -- Dùng khi billing_mode = 'session_package' (VD: gói 8 buổi hoặc 10 buổi)
 
 -- 2. Theo dõi quỹ buổi còn lại của từng học sinh (dùng cho chế độ Ví gói buổi)
 ALTER TABLE class_enrollments
-ADD COLUMN remaining_sessions INT DEFAULT 0;
+ADD COLUMN IF NOT EXISTS remaining_sessions INT DEFAULT 0;
+
+-- Sĩ số lớp. id dạng chữ để khớp dữ liệu lớp mẫu và localStorage.
+CREATE TABLE IF NOT EXISTS students (
+  id TEXT PRIMARY KEY,
+  class_id TEXT NOT NULL,
+  full_name TEXT NOT NULL,
+  parent_phone TEXT,
+  attended INT DEFAULT 0,
+  excused INT DEFAULT 0,
+  unexcused INT DEFAULT 0,
+  remaining_sessions INT DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- Điểm danh từng buổi.
+CREATE TABLE IF NOT EXISTS attendance_records (
+  id TEXT PRIMARY KEY,
+  class_id TEXT NOT NULL,
+  student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  session_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  status TEXT CHECK (status IN ('present', 'excused', 'unexcused', 'makeup')) NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (student_id, session_date)
+);
+
+-- Điểm thi đã chốt.
+CREATE TABLE IF NOT EXISTS exam_results (
+  id TEXT PRIMARY KEY,
+  class_id TEXT NOT NULL,
+  student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  score NUMERIC(4,2) NOT NULL DEFAULT 0,
+  recorded_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (class_id, student_id)
+);
 
 -- Bảng lưu cấu hình đề lắp ghép (Trắc nghiệm + Tự luận)
 CREATE TABLE IF NOT EXISTS assignments (
@@ -60,4 +100,21 @@ CREATE TABLE IF NOT EXISTS submissions (
   ai_feedback JSONB, -- Nhận xét từng câu tự luận (bước đúng, lỗi sai)
   teacher_reviewed BOOLEAN DEFAULT false,
   submitted_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- Lịch sử đóng tiền từng kỳ. id dạng chữ để khớp lớp mẫu.
+CREATE TABLE IF NOT EXISTS payment_records (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT,
+  class_id TEXT NOT NULL,
+  student_id TEXT NOT NULL,
+  billing_period TEXT NOT NULL,
+  sessions_count INT NOT NULL DEFAULT 0,
+  amount INT NOT NULL DEFAULT 0,
+  status TEXT CHECK (status IN ('unsent', 'sent', 'paid')) NOT NULL DEFAULT 'unsent',
+  payment_method TEXT CHECK (payment_method IN ('transfer', 'cash')),
+  paid_at TIMESTAMPTZ,
+  note TEXT,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (class_id, student_id, billing_period)
 );

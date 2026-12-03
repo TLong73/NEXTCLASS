@@ -142,7 +142,7 @@ export function TrialRegisterModal({
                     : "border-[#E2E8F0]"
                 }`}
               >
-                <div className="text-xs font-bold text-[#0F172A]">Classroom</div>
+                <div className="text-xs font-bold text-[#0F172A]">Plus</div>
                 <div className="text-xs text-[#64748B] mt-0.5">3,5tr / năm đầu</div>
               </button>
 

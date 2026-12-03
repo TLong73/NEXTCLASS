@@ -1,37 +1,39 @@
 "use client";
 
 import { useState } from "react";
-import type { Choice, GradeResult, SheetAnswers } from "@/lib/grading";
+import type { Choice, Exam, GradeResult, SheetAnswers } from "@/lib/grading";
 import { gradeSheet } from "@/lib/grading";
-import { exam } from "@/data/mockDemoData";
+import { exam as defaultExam } from "@/data/mockDemoData";
 import { accentInk, formatScore } from "@/lib/format";
 
 const choices: Choice[] = ["A", "B", "C", "D"];
 const statementLabels = ["a", "b", "c", "d"] as const;
 
-function emptySheet(): SheetAnswers {
+function emptySheet(paper: Exam): SheetAnswers {
   return {
-    part1: exam.part1.map(() => null),
-    part2: exam.part2.map(() => [null, null, null, null]),
-    part3: exam.part3.map(() => ""),
+    part1: paper.part1.map(() => null),
+    part2: paper.part2.map(() => [null, null, null, null]),
+    part3: paper.part3.map(() => ""),
   };
 }
 
 export function AnswerSheet({
   accent,
+  paper = defaultExam,
   onClose,
   onSubmit,
 }: {
   accent: string;
+  paper?: Exam;
   onClose: () => void;
   onSubmit: (name: string, grade: GradeResult, sheet: SheetAnswers) => void;
 }) {
   const [name, setName] = useState("Học sinh làm thử");
-  const [sheet, setSheet] = useState<SheetAnswers>(emptySheet);
+  const [sheet, setSheet] = useState<SheetAnswers>(() => emptySheet(paper));
   const [result, setResult] = useState<GradeResult | null>(null);
 
   function submit() {
-    const grade = gradeSheet(sheet, exam);
+    const grade = gradeSheet(sheet, paper);
     setResult(grade);
     onSubmit(name.trim() || "Học sinh làm thử", grade, sheet);
   }
@@ -89,8 +91,8 @@ export function AnswerSheet({
       </label>
 
       <fieldset className="space-y-2">
-        <legend className="font-heading text-base font-bold">Phần I · 12 câu · 0,25 điểm</legend>
-        {exam.part1.map((question, index) => (
+        <legend className="font-heading text-base font-bold">Phần I · {paper.part1.length} câu · tối đa 3,00 điểm</legend>
+        {paper.part1.map((question, index) => (
           <div key={question.id} className="rounded-xl border border-[#E2E8F0] bg-white p-3">
             <p className="text-sm font-semibold">Câu {question.id}</p>
             <div className="mt-2 grid grid-cols-4 gap-2">
@@ -125,8 +127,8 @@ export function AnswerSheet({
       </fieldset>
 
       <fieldset className="space-y-2">
-        <legend className="font-heading text-base font-bold">Phần II · 4 câu Đúng/Sai · tối đa 1,00 điểm/câu</legend>
-        {exam.part2.map((question, questionIndex) => (
+        <legend className="font-heading text-base font-bold">Phần II · {paper.part2.length} câu Đúng/Sai · 1 ý 0,10 · 2 ý 0,25 · 3 ý 0,50 · 4 ý 1,00</legend>
+        {paper.part2.map((question, questionIndex) => (
           <div key={question.id} className="rounded-xl border border-[#E2E8F0] bg-white p-3">
             <p className="text-sm font-semibold">Câu {question.id}</p>
             <div className="mt-2 space-y-2">
@@ -168,8 +170,8 @@ export function AnswerSheet({
       </fieldset>
 
       <fieldset className="space-y-2">
-        <legend className="font-heading text-base font-bold">Phần III · 6 câu trả lời ngắn · 0,50 điểm</legend>
-        {exam.part3.map((question, index) => (
+        <legend className="font-heading text-base font-bold">Phần III · {paper.part3.length} câu trả lời ngắn · tối đa 3,00 điểm</legend>
+        {paper.part3.map((question, index) => (
           <label key={question.id} className="block rounded-xl border border-[#E2E8F0] bg-white p-3 text-sm font-semibold">
             Câu {question.id}
             <input

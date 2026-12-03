@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { DemoApp } from "@/components/demo/DemoApp";
 
 export const metadata: Metadata = {
-  title: "Demo lớp học — NextClass",
+  title: "Lớp học mẫu",
   description: "Điểm danh, chấm bài 3 phần, phiếu điểm Zalo và thiệp học phí VietQR.",
 };
 

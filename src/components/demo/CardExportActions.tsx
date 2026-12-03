@@ -1,18 +1,24 @@
 "use client";
 
-import type { RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 import { useCopyCardImage } from "@/hooks/useCopyCardImage";
 
 export function CardExportActions({
   cardRef,
   fileName,
+  onCopied,
 }: {
   cardRef: RefObject<HTMLDivElement | null>;
   fileName: string;
+  onCopied?: () => void;
 }) {
   const { phase, toast, copyImageToClipboard, downloadCardImage } = useCopyCardImage();
   const copied = phase === "copied";
   const busy = phase === "busy";
+
+  useEffect(() => {
+    if (copied) onCopied?.();
+  }, [copied, onCopied]);
 
   return (
     <>

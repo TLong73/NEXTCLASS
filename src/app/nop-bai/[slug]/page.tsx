@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { SubmitWork } from "@/components/SubmitWork";
 
 export const metadata: Metadata = {
-  title: "Nộp bài — NextClass",
+  title: "Nộp bài",
   description: "Phiếu trắc nghiệm và ảnh bài tự luận trên một màn hình, không cần đăng nhập.",
 };
 

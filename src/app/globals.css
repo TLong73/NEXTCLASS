@@ -19,3 +19,22 @@ body {
 h1, h2, h3, h4, .font-heading {
   font-family: var(--font-jakarta), sans-serif;
 }
+
+@keyframes nc-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.nc-marquee {
+  animation: nc-marquee 28s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nc-marquee {
+    animation: none;
+  }
+}

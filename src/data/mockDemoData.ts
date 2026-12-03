@@ -19,13 +19,31 @@ export type DemoStudent = {
   remainingSessions: number;
 };
 
+export type ManualScore = {
+  part1: number;
+  part2: number;
+  part3: number;
+};
+
 export type DemoAttempt = SheetAnswers & {
   id: string;
   classId: string;
+  examId: string;
   studentId: string;
   studentName: string;
   source: "mock" | "live";
+  comment?: string;
+  manual?: ManualScore | null;
 };
+
+export const examCatalog = [
+  { id: "ks01", title: "Đề khảo sát Hàm số & Đạo hàm - Số 01" },
+  { id: "gk1", title: "Đề giữa kỳ I - Hàm số" },
+] as const;
+
+export function findExam(examId: string) {
+  return examCatalog.find((item) => item.id === examId) ?? examCatalog[0];
+}
 
 export const classes: DemoClass[] = [
   {
@@ -212,8 +230,14 @@ function missedChoice(answer: Choice): Choice {
   return choiceOrder[(choiceOrder.indexOf(answer) + 1) % 4];
 }
 
-function sheetFor(classId: string, studentId: string): SheetAnswers {
+function sheetFor(classId: string, studentId: string, examId: string): SheetAnswers {
   const missed = new Set(misses[classId][studentId] ?? []);
+  if (examId === "gk1") {
+    const order = Number(studentId.replace(/\D/g, "")) || 0;
+    for (const id of [2, 7, 15, 18]) {
+      if ((order + id) % 2 === 0) missed.add(id);
+    }
+  }
   return {
     part1: exam.part1.map((question) => (missed.has(question.id) ? missedChoice(question.answer) : question.answer)),
     part2: exam.part2.map((question) => {
@@ -241,15 +265,20 @@ export function studentsIn(classId: string): DemoStudent[] {
   });
 }
 
-export function mockAttemptsFor(classId: string): DemoAttempt[] {
+export function mockAttemptsFor(classId: string, examId = "ks01"): DemoAttempt[] {
   return studentsIn(classId).map((student) => ({
-    id: `${classId}-${student.id}`,
+    id: `${classId}-${examId}-${student.id}`,
     classId,
+    examId,
     studentId: student.id,
     studentName: student.name,
     source: "mock",
-    ...sheetFor(classId, student.id),
+    ...sheetFor(classId, student.id, examId),
   }));
+}
+
+export function paperFor(examId: string): Exam {
+  return { ...exam, title: findExam(examId).title };
 }
 
 export function findClass(classId: string): DemoClass {

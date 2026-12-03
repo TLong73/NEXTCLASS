@@ -11,14 +11,16 @@ export function DemoHeader({
   teacher,
   subject,
   accent,
+  onProfile,
 }: {
   teacher: string;
   subject: string;
   accent: string;
+  onProfile?: (next: { teacher: string; subject: string; accent: string }) => void;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const title = classTitle(subject, teacher);
+  const title = !teacher ? "Lớp học của thầy cô" : teacher.startsWith("Lớp") ? teacher : classTitle(subject, teacher);
 
   function apply(next: { teacher: string; subject: string; accent: string }, close: boolean) {
     const params = new URLSearchParams();
@@ -26,6 +28,7 @@ export function DemoHeader({
     params.set("mon", next.subject);
     params.set("color", next.accent);
     router.replace(`/demo?${params.toString()}`, { scroll: false });
+    onProfile?.(next);
     if (close) setOpen(false);
   }
 

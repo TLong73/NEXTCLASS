@@ -83,14 +83,26 @@ export function scoreTrueFalse(correctStatements: number): number {
   return 0;
 }
 
+const PART_CAPS = { I: 3, II: 4, III: 3 } as const;
+
+function capPart(scores: number[], cap: number): number {
+  const sum = scores.reduce((total, score) => total + score, 0);
+  return round2(Math.min(cap, sum));
+}
+
+/** Chia đều điểm phần cho số câu. Phần II nhân hệ số để tối đa cả phần là 4đ khi mỗi câu tối đa 1đ. */
 export function gradeSheet(sheet: SheetAnswers, exam: Exam): GradeResult {
+  const part1Each = exam.part1.length > 0 ? PART_CAPS.I / exam.part1.length : 0;
+  const part2Scale = exam.part2.length > 0 ? PART_CAPS.II / exam.part2.length : 0;
+  const part3Each = exam.part3.length > 0 ? PART_CAPS.III / exam.part3.length : 0;
+
   const part1Questions: QuestionGrade[] = exam.part1.map((question, index) => {
     const correct = sheet.part1[index] === question.answer;
     return {
       id: question.id,
       section: "I",
-      score: correct ? 0.25 : 0,
-      max: 0.25,
+      score: correct ? part1Each : 0,
+      max: part1Each,
       correct,
       solution: question.solution,
     };
@@ -102,12 +114,12 @@ export function gradeSheet(sheet: SheetAnswers, exam: Exam): GradeResult {
       (count, expected, statementIndex) => count + (answers[statementIndex] === expected ? 1 : 0),
       0,
     );
-    const score = scoreTrueFalse(matched);
+    const score = scoreTrueFalse(matched) * part2Scale;
     return {
       id: question.id,
       section: "II",
       score,
-      max: 1,
+      max: part2Scale,
       correct: matched === 4,
       solution: question.solution,
     };
@@ -118,23 +130,23 @@ export function gradeSheet(sheet: SheetAnswers, exam: Exam): GradeResult {
     return {
       id: question.id,
       section: "III",
-      score: correct ? 0.5 : 0,
-      max: 0.5,
+      score: correct ? part3Each : 0,
+      max: part3Each,
       correct,
       solution: question.solution,
     };
   });
 
   const questions = [...part1Questions, ...part2Questions, ...part3Questions];
-  const part1 = round2(part1Questions.reduce((sum, question) => sum + question.score, 0));
-  const part2 = round2(part2Questions.reduce((sum, question) => sum + question.score, 0));
-  const part3 = round2(part3Questions.reduce((sum, question) => sum + question.score, 0));
+  const part1 = capPart(part1Questions.map((question) => question.score), PART_CAPS.I);
+  const part2 = capPart(part2Questions.map((question) => question.score), PART_CAPS.II);
+  const part3 = capPart(part3Questions.map((question) => question.score), PART_CAPS.III);
 
   return {
     part1,
     part2,
     part3,
-    total: round2(part1 + part2 + part3),
+    total: round2(Math.min(10, part1 + part2 + part3)),
     questions,
   };
 }

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000" viewBox="0 0 800 1000">
+  <rect width="800" height="1000" fill="#FFFFFF"/>
+  <rect width="800" height="14" fill="#2563EB"/>
+  <text x="56" y="78" fill="#64748B" font-family="Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="1.5">PHIẾU BÁO ĐIỂM</text>
+  <text x="56" y="132" fill="#0F172A" font-family="Arial, sans-serif" font-size="40" font-weight="700">Lớp Toán</text>
+  <text x="56" y="188" fill="#0F172A" font-family="Arial, sans-serif" font-size="28" font-weight="700">Nguyễn Minh Anh</text>
+  <circle cx="400" cy="390" r="118" fill="#FFFFFF" stroke="#2563EB" stroke-width="12"/>
+  <text x="400" y="408" fill="#0F172A" font-family="Arial, sans-serif" font-size="64" font-weight="700" text-anchor="middle">8,75</text>
+  <text x="400" y="448" fill="#64748B" font-family="Arial, sans-serif" font-size="22" text-anchor="middle">/ 10,00</text>
+  <text x="56" y="580" fill="#475569" font-family="Arial, sans-serif" font-size="28">Phần I · Trắc nghiệm</text>
+  <text x="744" y="580" fill="#0F172A" font-family="Arial, sans-serif" font-size="28" font-weight="700" text-anchor="end">2,50 / 3,00</text>
+  <text x="56" y="640" fill="#475569" font-family="Arial, sans-serif" font-size="28">Phần II · Đúng/Sai</text>
+  <text x="744" y="640" fill="#0F172A" font-family="Arial, sans-serif" font-size="28" font-weight="700" text-anchor="end">3,50 / 4,00</text>
+  <text x="56" y="700" fill="#475569" font-family="Arial, sans-serif" font-size="28">Phần III · Trả lời ngắn</text>
+  <text x="744" y="700" fill="#0F172A" font-family="Arial, sans-serif" font-size="28" font-weight="700" text-anchor="end">2,75 / 3,00</text>
+  <text x="56" y="790" fill="#64748B" font-family="Arial, sans-serif" font-size="22" font-weight="700">NHẬN XÉT</text>
+  <text x="56" y="834" fill="#334155" font-family="Arial, sans-serif" font-size="26">Nắm câu cơ bản khá chắc.</text>
+  <text x="56" y="940" fill="#94A3B8" font-family="Arial, sans-serif" font-size="20">NextClass</text>
+</svg>

@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { Plus_Jakarta_Sans, Be_Vietnam_Pro } from "next/font/google";
 import "./globals.css";
 
+const SITE = "https://nextclass.vn";
+
 const jakarta = Plus_Jakarta_Sans({
   subsets: ["vietnamese"],
   weight: ["600", "700", "800"],
@@ -15,8 +17,29 @@ const beVietnam = Be_Vietnam_Pro({
 });
 
 export const metadata: Metadata = {
-  title: "NextClass — Hệ thống Quản lý Lớp học & Chấm bài Tự động",
-  description: "Công ty TNHH Công nghệ Giáo dục NextClass",
+  metadataBase: new URL(SITE),
+  title: {
+    default: "NextClass — Điểm danh, chấm bài và gửi phiếu Zalo",
+    template: "%s — NextClass",
+  },
+  description:
+    "Điểm danh, chấm trắc nghiệm 3 phần và gửi phiếu Zalo trong 1 phút. Phụ huynh không cần tải app. Plus 3,5 triệu/năm, Pro 5,5 triệu/năm tặng tên miền .vn.",
+  applicationName: "NextClass",
+  openGraph: {
+    type: "website",
+    locale: "vi_VN",
+    url: SITE,
+    siteName: "NextClass",
+    title: "NextClass — Điểm danh, chấm bài và gửi phiếu Zalo",
+    description:
+      "Quản lý lớp dạy thêm gọn gàng. Điểm danh, chấm bài, gửi phiếu Zalo. Phụ huynh không cần tải app.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "NextClass — Điểm danh, chấm bài và gửi phiếu Zalo",
+    description: "Điểm danh, chấm trắc nghiệm và gửi phiếu Zalo trong 1 phút. Phụ huynh không cần tải app.",
+  },
+  robots: { index: true, follow: true },
 };
 
 export default function RootLayout({
@@ -25,10 +48,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="vi" className={`${jakarta.variable} ${beVietnam.variable} scroll-smooth`}>
-      <body className="bg-[#F8FAFC] text-[#0F172A] antialiased">
-        {children}
-      </body>
+    <html lang="vi" className={`${jakarta.variable} ${beVietnam.variable} scroll-smooth`} suppressHydrationWarning>
+      <body className="bg-[#F8FAFC] text-[#0F172A] antialiased" suppressHydrationWarning>{children}</body>
     </html>
   );
 }

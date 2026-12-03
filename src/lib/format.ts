@@ -28,10 +28,6 @@ export function classTitle(subject: string, teacher: string): string {
   return `Lớp ${subject} ${teacher}`;
 }
 
-export function brandFooter(subject: string, teacher: string): string {
-  return `Hệ thống quản lý lớp học của ${classTitle(subject, teacher)} • Vận hành bởi NextClass`;
-}
-
 export function formatVnd(amount: number): string {
   return `${new Intl.NumberFormat("vi-VN").format(amount)}đ`;
 }
@@ -54,11 +50,11 @@ export function stripVietnamese(value: string): string {
     .trim();
 }
 
-export function vietQrUrl(amount: number, transferNote: string): string {
+export function vietQrUrl(amount: number, transferNote: string, bankBin: string, accountNo: string): string {
   const addInfo = stripVietnamese(transferNote).slice(0, 25);
   const params = new URLSearchParams({
-    bankId: "MB",
-    accountNo: "0987654321",
+    bankId: bankBin.trim(),
+    accountNo: accountNo.trim(),
     amount: String(Math.max(0, Math.round(amount))),
     addInfo,
   });

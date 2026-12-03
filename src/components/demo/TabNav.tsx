@@ -1,33 +1,24 @@
 "use client";
 
-export type DemoTab = "attendance" | "grade" | "score" | "tuition";
+export type DemoTab = "classroom" | "grade" | "tuition";
 
-const tabs: { id: DemoTab; label: string; caption: string }[] = [
-  { id: "attendance", label: "Điểm danh", caption: "Classroom" },
-  { id: "grade", label: "Chấm bài", caption: "Grade" },
-  { id: "score", label: "Gửi Zalo", caption: "Phiếu điểm" },
-  { id: "tuition", label: "Học phí", caption: "VietQR" },
+const tabs: { id: DemoTab; label: string }[] = [
+  { id: "classroom", label: "Lớp học & Điểm danh" },
+  { id: "grade", label: "Chấm bài & Phiếu điểm" },
+  { id: "tuition", label: "Học phí & VietQR" },
 ];
 
 function TabIcon({ id }: { id: DemoTab }) {
   const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
-  if (id === "attendance") {
+  if (id === "classroom") {
     return (
       <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-        <path {...common} d="M8 6h8M8 12h8M8 18h5" />
-        <circle {...common} cx="6" cy="6" r="0.5" />
+        <rect {...common} x="3" y="4" width="18" height="16" rx="2" />
+        <path {...common} d="M3 9h18M8 4v5" />
       </svg>
     );
   }
   if (id === "grade") {
-    return (
-      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-        <path {...common} d="M5 19V5M5 19h14" />
-        <path {...common} d="M9 15l3-4 2 2 4-6" />
-      </svg>
-    );
-  }
-  if (id === "score") {
     return (
       <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
         <path {...common} d="M7 4h10v16H7z" />
@@ -48,20 +39,24 @@ export function TabNav({
   accent,
   onChange,
   placement,
+  onHelp,
+  onSample,
 }: {
   tab: DemoTab;
   accent: string;
   onChange: (tab: DemoTab) => void;
   placement: "side" | "bottom";
+  onHelp?: () => void;
+  onSample?: () => void;
 }) {
   if (placement === "bottom") {
     return (
       <nav
         className="fixed inset-x-0 bottom-0 z-20 border-t border-[#E2E8F0] bg-white md:hidden"
-        aria-label="Chức năng demo"
+        aria-label="Chức năng lớp học"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
-        <ul className="grid grid-cols-4">
+        <ul className="grid grid-cols-3">
           {tabs.map((item) => {
             const active = tab === item.id;
             return (
@@ -85,30 +80,35 @@ export function TabNav({
   }
 
   return (
-      <aside className="sticky top-0 hidden h-screen flex-col border-r border-[#E2E8F0] bg-white px-3 py-5 md:flex">
-        <p className="px-2 font-heading text-sm font-extrabold tracking-tight">NextClass Demo</p>
-        <p className="mt-1 px-2 text-xs text-[#64748B]">Classroom & Grade</p>
-        <nav className="mt-6 flex flex-col gap-1" aria-label="Chức năng demo">
-          {tabs.map((item) => {
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => onChange(item.id)}
-                className="flex items-center gap-3 rounded-lg px-2.5 py-2.5 text-left text-sm"
-                style={active ? { backgroundColor: "#F8FAFC", color: accent, boxShadow: "inset 0 0 0 1px #E2E8F0" } : { color: "#0F172A" }}
-              >
-                <TabIcon id={item.id} />
-                <span>
-                  <span className="block font-semibold">{item.label}</span>
-                  <span className="block text-[11px] text-[#64748B]">{item.caption}</span>
-                </span>
-              </button>
-            );
-          })}
-        </nav>
-      </aside>
+    <aside className="sticky top-0 hidden h-screen flex-col border-r border-[#E2E8F0] bg-white px-3 py-5 md:flex">
+      <p className="px-2 font-heading text-sm font-extrabold tracking-tight">NextClass</p>
+      <p className="mt-1 px-2 text-xs text-[#64748B]">Lớp của thầy cô</p>
+      <nav className="mt-6 flex flex-1 flex-col gap-1" aria-label="Chức năng lớp học">
+        {tabs.map((item) => {
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => onChange(item.id)}
+              className="flex items-center gap-3 rounded-lg px-2.5 py-2.5 text-left text-sm"
+              style={active ? { backgroundColor: "#F8FAFC", color: accent, boxShadow: "inset 0 0 0 1px #E2E8F0" } : { color: "#0F172A" }}
+            >
+              <TabIcon id={item.id} />
+              <span className="font-semibold leading-5">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+      <div className="mt-4 flex flex-col gap-2 border-t border-[#E2E8F0] pt-3">
+        <button type="button" onClick={onHelp} className="rounded-lg px-2.5 py-2 text-left text-sm font-semibold text-[#1E3A8A] hover:bg-[#F8FAFC]">
+          ? Hướng dẫn sử dụng
+        </button>
+        <button type="button" onClick={onSample} className="rounded-lg border border-[#E2E8F0] px-2.5 py-2 text-left text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC]">
+          Nạp nhanh lớp mẫu
+        </button>
+      </div>
+    </aside>
   );
 }

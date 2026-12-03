@@ -34,7 +34,7 @@ const EVENT = "nextclass-hybrid";
 
 export const DEFAULT_ASSIGNMENT: HybridAssignment = {
   title: "Đề kiểm tra Giữa kỳ I - Toán 9",
-  part1: { enabled: true, count: 4, points: 4, answers: "BACD" },
+  part1: { enabled: true, count: 4, points: 3, answers: "BACD" },
   part2: { enabled: true, count: 1, key: "ĐĐSĐ" },
   part3: { enabled: true, answers: "6 | 4" },
   essay: {
@@ -187,28 +187,36 @@ function part3Keys(answers: string): string[] {
 }
 
 export function gradeObjective(assignment: HybridAssignment, answers: ObjectiveAnswers): number {
-  let score = 0;
+  let part1 = 0;
+  let part2 = 0;
+  let part3 = 0;
   if (assignment.part1.enabled && assignment.part1.count > 0) {
     const key = assignment.part1.answers.toUpperCase().replace(/[^ABCD]/g, "");
-    const each = assignment.part1.points / assignment.part1.count;
+    const each = 3 / assignment.part1.count;
     for (let index = 0; index < assignment.part1.count; index += 1) {
-      if (answers.part1[index] === key[index]) score += each;
+      if (answers.part1[index] === key[index]) part1 += each;
     }
   }
-  if (assignment.part2.enabled) {
+  if (assignment.part2.enabled && assignment.part2.count > 0) {
     const keys = part2Keys(assignment.part2.key, assignment.part2.count);
+    const scale = 4 / keys.length;
     keys.forEach((expected, index) => {
       const given = answers.part2[index] ?? [];
       const matched = expected.reduce((count, flag, flagIndex) => count + (given[flagIndex] === flag ? 1 : 0), 0);
-      score += scoreTrueFalse(matched);
+      part2 += scoreTrueFalse(matched) * scale;
     });
   }
   if (assignment.part3.enabled) {
-    part3Keys(assignment.part3.answers).forEach((expected, index) => {
-      if (numericEqual(answers.part3[index] ?? "", expected)) score += 0.5;
-    });
+    const keys = part3Keys(assignment.part3.answers);
+    if (keys.length > 0) {
+      const each = 3 / keys.length;
+      keys.forEach((expected, index) => {
+        if (numericEqual(answers.part3[index] ?? "", expected)) part3 += each;
+      });
+    }
   }
-  return round2(score);
+  const total = Math.min(3, part1) + Math.min(4, part2) + Math.min(3, part3);
+  return round2(Math.min(10, total));
 }
 
 export function readImageFile(file: File, maxEdge = 960): Promise<string> {
