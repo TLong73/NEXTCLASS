@@ -26,7 +26,7 @@ export const COMPARE_ROWS = [
   {
     task: "Điểm danh",
     old: "Tích sổ giấy và gõ vào Excel",
-    next: "Thao tác trên điện thoại,laptop tại lớp",
+    next: "Thao tác trên điện thoại, laptop tại lớp",
   },
   {
     icon: "excused",
@@ -38,19 +38,19 @@ export const COMPARE_ROWS = [
     icon: "grade",
     task: "Chấm bài",
     old: "Chấm tay, tính điểm mất thời gian",
-    next: "Học sinh tự điền kết quả vào link bài tập sẽ biết ngay điểm và lỗi sai ",
+    next: "AI chấm bài theo lời giải mẫu, chỉ lỗi sai và viết nhận xét ",
   },
   {
     icon: "report",
     task: "Báo điểm",
     old: "Chụp ảnh bài rồi nhắn từng phụ huynh ",
-    next: "Xuất phiếu báo điểm, nhận xét nhanh gọn",
+    next: "Tự động xuất phiếu báo điểm nhanh gọn",
   },
   {
     icon: "qr",
     task: "Học phí",
     old: "Tự tính từng phụ huynh, gửi số tài khoản dễ nhầm",
-    next: "Xuất phiếu học phí kèm mã QR đúng số tiền từng em",
+    next: "Tự động xuất phiếu học phí kèm mã QR đúng số tiền từng em",
   },
   {
     icon: "qr",
@@ -64,39 +64,36 @@ export const JOURNEY_STEPS = [
   {
     index: "01",
     icon: "preview",
-    title: "Xem lớp học mẫu (2 phút)",
-    text: "Nhập tên thầy/cô và môn dạy để trải nghiệm ngay giao diện điểm danh, chấm bài và xuất phiếu Zalo mà không cần tạo tài khoản.",
+    title: "Tạo lớp học mẫu",
+    text: "Trải nghiệm ngay giao diện và các tính năng mà không cần tạo tài khoản.",
   },
   {
     index: "02",
     icon: "trial",
     title: "Dùng thử 7 ngày trên lớp thật",
-    text: "Trải nghiệm miễn phí trên chính danh sách học sinh thật của thầy/cô với tên miền phụ tengv.nextclass.vn.",
+    text: "Trải nghiệm miễn phí trên chính danh sách học sinh thật của thầy/cô.",
   },
   {
     index: "03",
     icon: "domain",
-    title: "Ký hợp đồng năm học & nhận tên miền .vn",
-    text: "Chỉ thanh toán khi thực sự hài lòng. Giữ nguyên 100% dữ liệu 7 ngày dùng thử và kích hoạt tên miền riêng.",
+    title: "Chốt gói đăng ký ",
+    text: "Chỉ thanh toán khi thực sự hài lòng. Giữ nguyên 100% dữ liệu 7 ngày dùng thử.",
   },
 ] as const;
 
 export const PLUS_FEATURES = [
-  "Tên miền phụ miễn phí tengv.nextclass.vn",
-  "Quản lý tối đa 2 lớp (80 học sinh)",
-  "Điểm danh 4 trạng thái & quản lý ca học",
-  "Tự động khấu trừ nghỉ có phép & học bù",
-  "Xuất & copy thiệp VietQR gửi Zalo 1 chạm",
-  "Dùng thử 7 ngày miễn phí trên lớp thật",
+  "Không giới hạn số lớp và học sinh",
+  "Quản lý lớp học thông minh",
+  "Tự động tính buổi nghỉ phép, học bù",
+  "Tạo phiếu học phí kèm mã QR",
+  "Quản lý công nợ và lịch sử thu phí từng kỳ",
 ] as const;
 
 export const PRO_FEATURES = [
-  "Tặng miễn phí tên miền riêng .vn năm đầu (vd: toanthayhung.vn)",
-  "Không giới hạn số lớp (tối đa 250 học sinh)",
-  "Đầy đủ toàn bộ tính năng của gói Plus",
-  "Chấm phiếu trả lời 3 phần chuẩn GDPT 2026 (tổng 10 điểm)",
-  "Tự động tính điểm lũy tiến câu Đúng/Sai",
-  "Xuất & copy Phiếu báo kết quả ảnh gửi Zalo 1 chạm",
+  "Tất cả tính năng của gói Plus",
+  "Tích hợp chấm trắc nghiệm, AI chấm bài theo lời giải mẫu, ghi lỗi sai và viết nhận xét",
+  "Thống kê phổ điểm và xếp hạng từng bài kiểm tra",
+  "Tạo phiếu báo điểm cá nhân",
 ] as const;
 
 export const LANDING_REVIEWS: LandingReview[] = [
@@ -153,16 +150,16 @@ export const HOME_FAQS = [
   },
   {
     question: "Dữ liệu học sinh của lớp có được bảo mật riêng biệt không?",
-    answer: "Có. Mỗi cơ sở một tài khoản, dữ liệu tách riêng. Phụ huynh chỉ nhận phiếu của con qua Zalo.",
+    answer: "Có. Dữ liệu được bảo vệ theo chính sách bảo mật của nền tảng.",
   },
   {
-    question: "Sau 7 ngày dùng thử, nếu ký hợp đồng có phải nhập lại dữ liệu không?",
-    answer: "Không. Ký hợp đồng rồi dữ liệu 7 ngày dùng thử giữ nguyên. Tên miền .vn trỏ vào tài khoản cũ.",
+    question: "Sau 7 ngày dùng thử, nếu chốt gói đăng ký có phải nhập lại dữ liệu không?",
+    answer: "Không cần. Dữ liệu 7 ngày dùng thử được giữ nguyên.",
   },
   {
     question: "Gói Plus và gói Pro khác nhau điểm nào quan trọng nhất?",
     answer:
-      "Plus lo điểm danh và học phí, tối đa 2 lớp. Pro thêm chấm phiếu 3 phần và phiếu báo điểm, không giới hạn lớp, tặng tên miền .vn năm đầu.",
+      "Gói Plus giúp quản lý lớp, quản lý học phí. GóiPro có AI chấm bài, nhận xét, thống kê phổ điểm, gửi phiếu báo điểm nhanh gọn",
   },
 ] as const;
 

@@ -42,7 +42,7 @@ export function LandingPage() {
   );
 }
 
-const TRUST_POINTS = ["Không cần thẻ tín dụng", "Bảo mật nội dung chuyển khoản", "Hỗ trợ sử dụng 1-1"] as const;
+const TRUST_POINTS = ["Không cần thẻ tín dụng", "Bảo mật nội dung ", "Hỗ trợ sử dụng 1-1"] as const;
 
 function Hero() {
   return (
@@ -53,10 +53,10 @@ function Hero() {
             Giải pháp quản lý cho cơ sở bồi dưỡng và giáo viên
           </p>
           <h1 className="font-heading mt-4 text-[1.75rem] font-extrabold leading-[1.15] tracking-tight text-slate-900 sm:text-[2.65rem]">
-            <>Quản lý lớp, chấm bài tự động và gửi học phí <span className="text-blue-600">nhanh gọn.</span></>
+            <>Quản lý lớp, chấm bài cùng AI và thu học phí <span className="text-blue-600">nhanh gọn.</span></>
           </h1>
           <p className="mt-4 max-w-xl text-base leading-7 text-slate-600">
-            Vận hành lớp học khó — Đã có Nextclass lo.
+            Vận hành lớp học khó — Đã có NextClass lo.
           </p>
           <div className="mt-6">
             <DemoLinkBox />
@@ -83,7 +83,7 @@ function Comparison() {
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <div className="mx-auto max-w-2xl text-center">
           <h2 className="font-heading text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-           Nextclass mang đến sự tiện lợi, khoa học
+           NextClass mang đến sự tiện lợi, khoa học
           </h2>
           <p className="mt-3 text-sm leading-6 text-slate-600 sm:text-base">
             Tối ưu hóa quản lý, tập trung vào việc giảng dạy
@@ -127,7 +127,7 @@ function Journey() {
     <section className="border-t border-slate-200 bg-white py-16 sm:py-20">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <h2 className="font-heading text-center text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-          Bắt đầu gọn nhẹ trong 3 bước
+          Bắt đầu ngay
         </h2>
         <div className="relative mt-10">
           <div className="pointer-events-none absolute top-8 right-[16%] left-[16%] hidden h-px bg-slate-200 md:block" />
@@ -164,7 +164,7 @@ function Pricing() {
         <div className="mx-auto max-w-2xl text-center">
           <h2 className="font-heading text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">Bảng giá hợp đồng năm học</h2>
           <p className="mt-3 text-sm leading-6 text-slate-600 sm:text-base">
-            Hợp đồng 12 tháng, chuyển khoản một lần. Không tự động trừ tiền hằng tháng.
+        
           </p>
         </div>
         <div className="mx-auto mt-10 grid max-w-4xl items-stretch grid-cols-1 gap-8 md:grid-cols-2">
@@ -184,7 +184,7 @@ function Pricing() {
             monthly="tương đương ~458.000đ/tháng"
             renew="Gia hạn từ năm thứ 2: 2.200.000đ/năm"
             plan="pro"
-            badge="Khuyên dùng • Tặng tên miền riêng .vn"
+            badge="Khuyên dùng"
             features={PRO_FEATURES}
             actionLabel="Dùng thử gói Pro 7 ngày miễn phí"
             actionVariant="solid"
@@ -198,6 +198,7 @@ function Pricing() {
 
 function PriceCard({
   name,
+  description,
   price,
   monthly,
   renew,
@@ -209,6 +210,7 @@ function PriceCard({
   featured = false,
 }: {
   name: string;
+  description?: string;
   price: string;
   monthly: string;
   renew: string;
@@ -228,13 +230,31 @@ function PriceCard({
       }`}
     >
       {badge ? (
-        <p className="absolute -top-3 left-6 rounded-full bg-[#2563EB] px-3 py-1 text-xs font-semibold text-white">{badge}</p>
+        <p className="absolute -top-3 left-6 rounded-full bg-[#2563EB] px-3 py-1 text-xs font-semibold text-white">
+          {badge}
+        </p>
       ) : null}
-      <h3 className={`font-heading text-xl font-extrabold text-slate-900 ${badge ? "mt-2" : ""}`}>{name}</h3>
-      <p className="font-heading mt-4 text-3xl font-extrabold tracking-tight text-slate-900">{price}</p>
-      <p className="text-sm font-medium text-slate-500">/ năm đầu</p>
+
+      <h3 className={`font-heading text-xl font-extrabold text-slate-900 ${badge ? "mt-2" : ""}`}>
+        {name}
+      </h3>
+
+      {description ? (
+        <p className="mt-1.5 text-sm leading-6 text-slate-600">{description}</p>
+      ) : null}
+
+      <div className="mt-4 flex items-baseline gap-1.5">
+        <span className="font-heading text-3xl font-extrabold tracking-tight text-slate-900">
+          {price}
+        </span>
+        <span className="whitespace-nowrap text-sm font-medium text-slate-500">
+          / năm đầu
+        </span>
+      </div>
+
       <p className="mt-1 text-xs text-slate-500">({monthly})</p>
       <p className="mt-2 text-sm text-slate-500">{renew}</p>
+
       <ul className="mt-5 flex-1 space-y-2.5 text-sm leading-6 text-slate-700">
         {features.map((feature) => (
           <li key={feature} className="flex items-start gap-2">
@@ -243,6 +263,7 @@ function PriceCard({
           </li>
         ))}
       </ul>
+
       <div className="mt-6">
         <TrialSignupButton fullWidth plan={plan} label={actionLabel} variant={actionVariant} />
       </div>
@@ -255,8 +276,11 @@ function Reviews() {
     <section id="danh-gia" className="scroll-mt-28 border-t border-slate-200 bg-white py-16 sm:py-20">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <h2 className="font-heading text-center text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-          Thầy cô đang dùng nói gì
+          Chia sẻ từ các thầy cô
         </h2>
+        <p className="mx-auto mt-3 max-w-2xl text-center text-sm leading-6 text-slate-600 sm:text-base">
+          Trải nghiệm thực tế của các giáo viên đang dùng NextClass
+        </p>
         <div className="mt-8 grid gap-4 lg:grid-cols-3">
           {LANDING_REVIEWS.map((review) => {
             const initials = review.name
@@ -325,7 +349,7 @@ function Faq() {
       <div className="mx-auto grid max-w-6xl gap-8 px-4 sm:px-6 lg:grid-cols-[minmax(0,0.72fr)_minmax(0,1.28fr)] lg:gap-12">
         <div className="lg:sticky lg:top-28 lg:self-start">
           <h2 className="font-heading text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">Hỏi đáp</h2>
-          <p className="mt-3 text-sm leading-6 text-slate-600">Vài câu thầy cô hay hỏi trước khi dùng thử trên lớp thật.</p>
+         
           <div className="mt-5 flex flex-col gap-2 sm:flex-row lg:flex-col">
             <TrialSignupButton label="Dùng thử 7 ngày miễn phí" />
             <a
@@ -334,7 +358,7 @@ function Faq() {
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-900 hover:border-[#2563EB]"
             >
-              Nhắn Zalo hỏi trực tiếp
+              Liên hệ Zalo
             </a>
           </div>
         </div>
@@ -362,7 +386,7 @@ function ClosingBanner() {
           Sẵn sàng trải nghiệm lớp học gọn gàng hơn ngay hôm nay?
         </h2>
         <p className="mt-3 max-w-xl text-sm leading-6 text-slate-300">
-          Dùng thử 7 ngày trên chính lớp của thầy cô. Chưa cần chuyển khoản.
+          Dùng thử 7 ngày trên chính lớp của thầy cô
         </p>
         <div className="mt-6">
           <TrialSignupButton label="Dùng thử 7 ngày miễn phí" />
@@ -382,15 +406,43 @@ function SiteFooter() {
             Điểm danh, chấm bài và gửi phiếu Zalo cho lớp dạy thêm. Phụ huynh không cần tải app.
           </p>
           <div className="mt-4 flex gap-2">
-            <Social href="https://facebook.com" label="Facebook">
-              f
-            </Social>
-            <Social href="https://youtube.com" label="YouTube">
-              ▶
-            </Social>
-            <Social href="https://www.tiktok.com" label="TikTok">
-              ♪
-            </Social>
+          <Social href="https://www.facebook.com/Nextclass.vn" label="Facebook">
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className="h-4 w-4"
+    aria-hidden="true"
+  >
+    <path d="M14 13.5h2.5l1-4H14v-2c0-1.03 0-2 2-2h1.5V2.14c-.326-.043-1.557-.14-2.857-.14C11.928 2 10 3.657 10 6.7v2.8H7v4h3V22h4v-8.5Z" />
+  </svg>
+</Social>
+
+<Social href="https://www.youtube.com/@NEXTCLASS-VN" label="YouTube">
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className="h-4 w-4"
+    aria-hidden="true"
+  >
+    <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+  </svg>
+</Social>
+
+<Social href="mailto:hotro@nextclass.vn" label="Email">
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className="h-4 w-4"
+    aria-hidden="true"
+  >
+    <rect width="20" height="16" x="2" y="4" rx="2" />
+    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+  </svg>
+</Social>
           </div>
         </div>
         <FooterCol title="Sản phẩm">
@@ -419,7 +471,7 @@ function SiteFooter() {
             rel="noopener noreferrer"
             className="mt-4 inline-flex rounded-full bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
           >
-            Nhắn Zalo tư vấn
+            Liên hệ Zalo
           </a>
         </div>
       </div>
