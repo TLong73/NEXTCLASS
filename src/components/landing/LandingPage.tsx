@@ -1,11 +1,21 @@
-import type { ReactNode } from "react";
+"use client";
+
 import Link from "next/link";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
+  Award,
+  BarChart3,
+  Bot,
+  CalendarDays,
   Check,
   ChevronDown,
-  Eye,
-  Globe,
-  Smartphone,
+  ChevronLeft,
+  ChevronRight,
+  FileSpreadsheet,
+  MessageCircle,
+  QrCode,
+  RefreshCw,
+  UserCheck,
   X,
 } from "lucide-react";
 import { NextClassLogo } from "@/components/NextClassLogo";
@@ -13,20 +23,32 @@ import { DemoLinkBox } from "@/components/landing/DemoLinkBox";
 import { HeroPreviewCards } from "@/components/landing/HeroPreviewCards";
 import { SiteHeader } from "@/components/landing/SiteHeader";
 import { TrialSignupButton } from "@/components/landing/TrialSignup";
-import { COMPARE_ROWS, HOME_FAQS, JOURNEY_STEPS, LANDING_REVIEWS, PLUS_FEATURES, PRO_FEATURES } from "@/data/landing-content";
+import {
+  COMPARE_ROWS,
+  HOME_FAQS,
+  JOURNEY_STEPS,
+  LANDING_REVIEWS,
+  PLUS_FEATURES,
+  PRO_FEATURES,
+} from "@/data/landing-content";
 
 const ZALO_URL = "https://zalo.me/0982417689";
 const SUPPORT_PHONE = "0982 417 689";
 
-const STEP_ICONS = {
-  preview: Eye,
-  trial: Smartphone,
-  domain: Globe,
-} as const;
+
+const TRUST_POINTS = ["Không cần thẻ tín dụng", "Bảo mật nội dung ", "Hỗ trợ sử dụng 1-1"] as const;
+
+const HERO_RULING: CSSProperties = {
+  backgroundImage:
+    "repeating-linear-gradient(to bottom, transparent 0, transparent 35px, #DCE7F4 35px, #DCE7F4 36px)",
+ 
+};
+
+const COMPARE_COLS = "md:grid-cols-[0.95fr_1.15fr_1.15fr]";
 
 export function LandingPage() {
   return (
-    <div className="min-h-screen bg-white text-[#0F172A]">
+    <div className="min-h-screen bg-white text-[#0F172A] antialiased">
       <SiteHeader />
       <main>
         <Hero />
@@ -35,38 +57,47 @@ export function LandingPage() {
         <Pricing />
         <Reviews />
         <Faq />
-        <ClosingBanner />
       </main>
       <SiteFooter />
     </div>
   );
 }
 
-const TRUST_POINTS = ["Không cần thẻ tín dụng", "Bảo mật nội dung ", "Hỗ trợ sử dụng 1-1"] as const;
+function SectionHeading({ title, subtitle }: { title: string; subtitle?: string }) {
+  return (
+    <div className="mx-auto max-w-2xl text-center">
+      <h2 className="font-heading text-balance text-2xl font-extrabold tracking-tight text-slate-900 sm:text-4xl sm:leading-[1.15]">
+        {title}
+      </h2>
+      {subtitle ? <p className="mt-3 text-base leading-7 text-slate-600">{subtitle}</p> : null}
+    </div>
+  );
+}
 
 function Hero() {
   return (
-    <section className="bg-gradient-to-b from-slate-50 via-white to-white">
-      <div className="mx-auto grid max-w-6xl items-center gap-10 px-4 py-14 sm:px-6 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] lg:gap-8 lg:py-20">
+    <section className="relative isolate overflow-hidden bg-gradient-to-b from-[#F8FAFC] to-white">
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10" style={HERO_RULING} />
+      <div className="mx-auto grid max-w-6xl items-center gap-10 px-4 py-10 sm:px-6 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] lg:gap-10 lg:py-14">
         <div>
-          <p className="inline-flex rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
+          <p className="inline-flex rounded-full border border-blue-200 bg-blue-50 px-3.5 py-1.5 text-xs font-semibold text-blue-700">
             Giải pháp quản lý cho cơ sở bồi dưỡng và giáo viên
           </p>
-          <h1 className="font-heading mt-4 text-[1.75rem] font-extrabold leading-[1.15] tracking-tight text-slate-900 sm:text-[2.65rem]">
-            <>Quản lý lớp, chấm bài cùng AI và thu học phí <span className="text-blue-600">nhanh gọn.</span></>
+          <h1 className="font-heading mt-4 text-balance text-[2rem] font-extrabold leading-[1.12] tracking-tight text-slate-900 sm:text-5xl lg:text-[3.25rem]">
+            Quản lý lớp, chấm bài cùng AI và thu học phí <span className="text-blue-600">nhanh gọn.</span>
           </h1>
-          <p className="mt-4 max-w-xl text-base leading-7 text-slate-600">
+          <p className="mt-4 max-w-xl text-lg leading-7 text-slate-600">
             Vận hành lớp học khó — Đã có NextClass lo.
           </p>
-          <div className="mt-6">
+          <div className="mt-6 rounded-2xl shadow-[0_24px_48px_-24px_rgba(15,23,42,0.22)]">
             <DemoLinkBox />
           </div>
-          <Link href="/login?mode=register" className="mt-3 inline-block text-sm font-semibold text-[#2563EB] hover:underline">
-           
-          </Link>
-          <ul className="mt-3 flex flex-col gap-1 text-xs text-slate-500 sm:flex-row sm:flex-wrap sm:gap-x-4">
+          <ul className="mt-5 flex flex-col gap-2 text-sm text-slate-600 sm:flex-row sm:flex-wrap sm:gap-x-6">
             {TRUST_POINTS.map((point) => (
-              <li key={point}>✓ {point}</li>
+              <li key={point} className="inline-flex items-center gap-2">
+                <Check className="h-4 w-4 shrink-0 text-[#2563EB]" strokeWidth={2.5} aria-hidden="true" />
+                {point}
+              </li>
             ))}
           </ul>
         </div>
@@ -76,42 +107,203 @@ function Hero() {
   );
 }
 
+const ROW_VISUALS = [
+  {
+    icon: CalendarDays,
+    iconBg: "from-blue-600 to-indigo-600",
+  },
+  {
+    icon: UserCheck,
+    iconBg: "from-sky-500 to-blue-600",
+  },
+  {
+    icon: RefreshCw,
+    iconBg: "from-cyan-500 to-teal-600",
+  },
+  {
+    icon: Bot,
+    iconBg: "from-indigo-600 to-violet-600",
+  },
+  {
+    icon: Award,
+    iconBg: "from-blue-600 to-cyan-500",
+  },
+  {
+    icon: QrCode,
+    iconBg: "from-emerald-500 to-teal-600",
+  },
+  {
+    icon: BarChart3,
+    iconBg: "from-slate-800 to-blue-900",
+  },
+] as const;
 
 function Comparison() {
   return (
-    <section id="so-sanh" className="scroll-mt-28 border-t border-slate-200 bg-[#F8FAFC] py-16 sm:py-20">
-      <div className="mx-auto max-w-6xl px-4 sm:px-6">
-        <div className="mx-auto max-w-2xl text-center">
-          <h2 className="font-heading text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-           NextClass mang đến sự tiện lợi, khoa học
-          </h2>
-          <p className="mt-3 text-sm leading-6 text-slate-600 sm:text-base">
-            Tối ưu hóa quản lý, tập trung vào việc giảng dạy
-          </p>
-        </div>
-        <div className="mt-8 overflow-x-auto rounded-2xl border border-[#E2E8F0] bg-white">
-          <div className="min-w-[760px]">
-            <div className="grid grid-cols-[1.05fr_1fr_1.15fr] divide-x divide-slate-200 border-b border-[#E2E8F0] text-sm font-semibold text-slate-900">
-              <p className="px-4 py-3">Công việc</p>
-              <p className="px-4 py-3">Sổ giấy, Excel</p>
-              <p className="relative bg-blue-50/40 px-4 py-3 font-medium">
-                <span className="absolute inset-y-0 left-0 w-0.5 bg-[#2563EB]" aria-hidden="true" />
-                Phần mềm NextClass
+    <section
+      id="tinh-nang"
+      className="relative isolate scroll-mt-20 overflow-hidden border-t border-slate-200 bg-gradient-to-b from-[#EEF4FF] via-[#F8FAFC] to-white py-11 sm:py-14"
+    >
+      {/* Nền đồ họa kiểu Slide: lưới chấm + luồng sáng màu */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(#CBD5E1_1px,transparent_1px)] [background-size:22px_22px] opacity-60"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 left-1/2 -z-10 h-72 w-[680px] -translate-x-1/2 rounded-full bg-blue-400/15 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute right-0 bottom-10 -z-10 h-64 w-64 rounded-full bg-cyan-400/15 blur-3xl"
+      />
+
+<div className="mx-auto max-w-6xl px-4 sm:px-6">
+        {/* Tiêu đề trung tâm + 2 Sticker Trước / Sau hai bên */}
+        <div className="relative mx-auto flex max-w-6xl items-center justify-center py-2">
+          {/* STICKER TRÁI: Cách làm cũ (Sổ giấy, Excel) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-1/2 hidden w-[178px] -translate-y-1/2 -rotate-3 select-none lg:block xl:w-[208px]"
+          >
+            <div className="rounded-2xl border-2 border-white bg-white/95 p-3 shadow-[0_14px_30px_-12px_rgba(15,23,42,0.18)] ring-1 ring-slate-200/90">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-md bg-red-50 px-1.5 py-0.5 text-[10px] font-bold text-red-500">
+                  <FileSpreadsheet className="h-3 w-3" />
+                  Cách cũ
+                </span>
+                <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-red-100 text-red-500">
+                  <X className="h-2.5 w-2.5" strokeWidth={3} />
+                </span>
+              </div>
+
+              {/* Mô phỏng lưới sổ giấy / Excel chằng chịt */}
+              <div className="mt-2 grid grid-cols-3 gap-1 rounded-lg border border-slate-200/80 bg-slate-50 p-1.5">
+                <span className="h-2 rounded-xs bg-slate-300/80" />
+                <span className="h-2 rounded-xs bg-red-200/80" />
+                <span className="h-2 rounded-xs bg-slate-300/80" />
+                <span className="h-2 rounded-xs bg-amber-200/80" />
+                <span className="h-2 rounded-xs bg-slate-300/80" />
+                <span className="h-2 rounded-xs bg-red-200/80" />
+              </div>
+
+              <p className="mt-2 text-[11px] font-semibold text-slate-400 line-through">
+                Sổ giấy, Excel rời rạc
               </p>
             </div>
-            {COMPARE_ROWS.map((row) => {
+          </div>
+
+          <div className="max-w-xl">
+            <SectionHeading
+              title="NextClass mang đến sự tiện lợi, khoa học"
+              subtitle="Tối ưu hóa quản lý, tập trung vào việc giảng dạy"
+            />
+          </div>
+
+          {/* STICKER PHẢI: Cách làm mới (Điểm danh & Lịch học NextClass) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 top-1/2 hidden w-[178px] -translate-y-1/2 rotate-3 select-none lg:block xl:w-[208px]"
+          >
+            <div className="rounded-2xl border-2 border-white bg-white/95 p-3 shadow-[0_14px_30px_-12px_rgba(37,99,235,0.24)] ring-1 ring-blue-200/90">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-[#2563EB]">
+                  <CalendarDays className="h-3 w-3" />
+                  T2 – CN
+                </span>
+                <span className="text-[10px] font-semibold text-emerald-600">32/32 HS</span>
+              </div>
+
+              {/* Mô phỏng thẻ điểm danh trên điện thoại */}
+              <div className="mt-2 space-y-1 rounded-lg border border-blue-100/80 bg-blue-50/40 p-1.5 text-[10px]">
+                <div className="flex items-center justify-between rounded bg-white px-1.5 py-1 shadow-2xs">
+                  <span className="font-semibold text-slate-700">Minh Khang</span>
+                  <span className="inline-flex items-center gap-0.5 font-bold text-emerald-600">
+                    <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                    Có mặt
+                  </span>
+                </div>
+                <div className="flex items-center justify-between rounded bg-white px-1.5 py-1 shadow-2xs">
+                  <span className="font-semibold text-slate-700">Gia Hân</span>
+                  <span className="font-bold text-amber-600">Nghỉ phép</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        {/* Khung Slide trình chiếu chính */}
+        <div className="mt-8 rounded-[28px] border border-white/80 bg-white/75 p-3 shadow-[0_24px_60px_-24px_rgba(15,23,42,0.16)] ring-1 ring-slate-200/80 backdrop-blur-md sm:p-6">
+          {/* Thanh tiêu đề 3 cột bo tròn đồng bộ trên Slide (Desktop) */}
+          <div className="hidden items-center gap-4 pb-4 lg:grid lg:grid-cols-[230px_1fr_1.18fr]">
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200/90 bg-white px-4 py-3 text-slate-900 shadow-2xs">
+              <span className="h-2 w-2 rounded-full bg-[#2563EB]" aria-hidden="true" />
+              <span className="font-heading text-sm font-bold">Công việc</span>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200/90 bg-slate-100/90 px-4 py-3 text-slate-500">
+              <FileSpreadsheet className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              <span className="font-heading text-sm font-bold">Sổ giấy, Excel</span>
+            </div>
+
+            <div className="flex items-center justify-center rounded-2xl bg-gradient-to-r from-[#0F172A] via-[#1E3A8A] to-[#2563EB] px-4 py-3 text-white shadow-[0_10px_24px_-10px_rgba(37,99,235,0.65)]">
+              <span className="font-heading text-sm font-extrabold tracking-wide">
+                Phần mềm NextClass
+              </span>
+            </div>
+          </div>
+
+          {/* Danh sách từng hàng dạng thẻ Slide */}
+          <div className="space-y-3">
+            {COMPARE_ROWS.map((row, idx) => {
+              const visual = ROW_VISUALS[idx % ROW_VISUALS.length];
+              const TaskIcon = visual.icon;
+
               return (
-                <div key={row.task} className="grid grid-cols-[1.05fr_1fr_1.15fr] divide-x divide-slate-200 border-b border-[#E2E8F0] text-sm last:border-b-0">
-                  <p className="px-4 py-3.5 font-semibold text-slate-900">{row.task}</p>
-                  <p className="flex items-start gap-2 px-4 py-3.5 text-slate-500">
-                    <X className="mt-0.5 h-4 w-4 shrink-0 text-red-600" strokeWidth={1.5} aria-hidden="true" />
-                    {row.old}
-                  </p>
-                  <p className="relative flex items-start gap-2 bg-blue-50/40 px-4 py-3.5 font-medium text-slate-900">
-                    <span className="absolute inset-y-0 left-0 w-0.5 bg-[#2563EB]" aria-hidden="true" />
-                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" strokeWidth={2.5} aria-hidden="true" />
-                    {row.next}
-                  </p>
+                <div
+                  key={row.task}
+                  className="group rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs transition duration-200 hover:border-blue-200 hover:shadow-md sm:p-4 lg:grid lg:grid-cols-[230px_1fr_1.18fr] lg:items-center lg:gap-4 lg:p-3"
+                >
+                  {/* Cột 1: Huy hiệu hình ảnh + Tên công việc */}
+                  <div className="flex items-center gap-3 pb-3 lg:px-2 lg:pb-0">
+                    <span
+                      className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${visual.iconBg} text-white shadow-sm transition group-hover:scale-105`}
+                    >
+                      <TaskIcon className="h-5 w-5" strokeWidth={2.2} aria-hidden="true" />
+                    </span>
+                    <h3 className="font-heading text-base font-extrabold text-slate-900">
+                      {row.task}
+                    </h3>
+                  </div>
+
+                  {/* Cột 2: Thẻ Sổ giấy, Excel */}
+                  <div className="rounded-xl border border-slate-200/70 bg-slate-50/90 px-3.5 py-3 lg:flex lg:h-full lg:items-center">
+                    <div className="w-full">
+                      <span className="mb-1 block text-[11px] font-bold tracking-wide text-slate-400 uppercase lg:hidden">
+                        Sổ giấy, Excel
+                      </span>
+                      <p className="flex items-start gap-2.5 text-sm leading-6 text-slate-500">
+                        <span className="mt-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-red-100/90 text-red-500">
+                          <X className="h-3 w-3" strokeWidth={2.75} aria-hidden="true" />
+                        </span>
+                        <span>{row.old}</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Cột 3: Thẻ Phần mềm NextClass */}
+                  <div className="mt-2.5 rounded-xl border border-blue-200/80 bg-gradient-to-r from-blue-50/90 via-blue-50/50 to-cyan-50/60 px-3.5 py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] lg:mt-0 lg:flex lg:h-full lg:items-center">
+                    <div>
+                      <span className="mb-1 block text-[11px] font-bold tracking-wide text-[#2563EB] uppercase lg:hidden">
+                        Phần mềm NextClass
+                      </span>
+                      <p className="flex items-start gap-2.5 text-sm font-semibold leading-6 text-slate-900">
+                        <span className="mt-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-2xs">
+                          <Check className="h-3 w-3" strokeWidth={3.25} aria-hidden="true" />
+                        </span>
+                        <span>{row.next}</span>
+                      </p>
+                    </div>
+                  </div>
                 </div>
               );
             })}
@@ -122,52 +314,113 @@ function Comparison() {
   );
 }
 
+const STEP_STYLES = [
+  {
+    badgeBg: "from-[#06B6D4] to-[#0284C7]",
+    ringColor: "ring-cyan-100",
+  },
+  {
+    badgeBg: "from-[#2563EB] to-[#1D4ED8]",
+    ringColor: "ring-blue-100",
+  },
+  {
+    badgeBg: "from-[#0F172A] to-[#1E3A8A]",
+    ringColor: "ring-slate-200",
+  },
+] as const;
+
 function Journey() {
   return (
-    <section className="border-t border-slate-200 bg-white py-16 sm:py-20">
-      <div className="mx-auto max-w-6xl px-4 sm:px-6">
-        <h2 className="font-heading text-center text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-          Bắt đầu ngay
-        </h2>
-        <div className="relative mt-10">
-          <div className="pointer-events-none absolute top-8 right-[16%] left-[16%] hidden h-px bg-slate-200 md:block" />
-          <ol className="grid grid-cols-1 gap-6 md:grid-cols-3">
-            {JOURNEY_STEPS.map((step) => {
-              const Icon = STEP_ICONS[step.icon];
+    <section
+      id="huong-dan"
+      className="relative isolate scroll-mt-20 overflow-hidden border-t border-slate-200 bg-gradient-to-br from-[#F0F7FF] via-white to-[#ECFEFF]/70 py-14 sm:py-20"
+    >
+      {/* Nền đồ họa trải tràn: lưới chấm + quầng sáng + vòng tròn trang trí */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(#CBD5E1_1px,transparent_1px)] [background-size:24px_24px] opacity-65"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 left-8 -z-10 h-80 w-80 rounded-full bg-cyan-400/15 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute right-0 -bottom-24 -z-10 h-96 w-96 rounded-full bg-blue-500/15 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/2 right-[6%] -z-10 hidden h-[440px] w-[440px] -translate-y-1/2 rounded-full border border-blue-200/45 lg:block"
+      />
+
+      <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-10 px-4 sm:px-6 lg:grid-cols-[1.06fr_0.94fr] lg:gap-14">
+        {/* CỘT TRÁI: Tiêu đề + 3 bước nối trục dọc */}
+        <div>
+          <h2 className="font-heading text-balance text-2xl font-extrabold tracking-tight text-slate-900 sm:text-4xl sm:leading-[1.15]">
+            Bắt đầu ngay
+          </h2>
+          <p className="mt-2.5 max-w-xl text-base leading-7 text-slate-600">
+            Ba bước gọn nhẹ để đưa lớp học lên NextClass mà không làm gián đoạn lịch dạy
+          </p>
+
+          <ol className="relative mt-8 space-y-4">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-6 bottom-6 left-[31px] w-[3px] rounded-full bg-gradient-to-b from-[#06B6D4] via-[#2563EB] to-[#0F172A] sm:left-[35px]"
+            />
+
+            {JOURNEY_STEPS.map((step, i) => {
+              const style = STEP_STYLES[i] ?? STEP_STYLES[0];
+
               return (
                 <li
                   key={step.index}
-                  className="relative rounded-2xl border border-slate-200 bg-white p-5 transition hover:-translate-y-0.5 hover:shadow-md"
+                  className="group relative flex items-start gap-4 rounded-2xl p-2.5 transition duration-200 hover:bg-white/85 hover:shadow-[0_12px_30px_-15px_rgba(15,23,42,0.14)] hover:ring-1 hover:ring-slate-200/80 sm:gap-5 sm:p-3"
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#2563EB] font-heading text-sm font-extrabold text-white">
-                      {step.index}
-                    </span>
-                    <Icon className="h-5 w-5 text-[#06B6D4]" aria-hidden="true" />
+                  <span
+                    className={`relative z-10 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br font-heading text-base font-extrabold text-white shadow-sm ring-4 transition group-hover:scale-105 sm:h-12 sm:w-12 sm:text-lg ${style.badgeBg} ${style.ringColor}`}
+                  >
+                    {step.index}
+                  </span>
+
+                  <div className="min-w-0 flex-1 pt-0.5">
+                    <h3 className="font-heading text-base font-extrabold text-slate-900 sm:text-lg">
+                      {step.title}
+                    </h3>
+                    <p className="mt-1 text-sm leading-6 text-slate-600">{step.text}</p>
                   </div>
-                  <h3 className="font-heading mt-4 text-base font-bold text-slate-900">{step.title}</h3>
-                  <p className="mt-2 text-sm leading-6 text-slate-600">{step.text}</p>
                 </li>
               );
             })}
           </ol>
         </div>
+
+        {/* CỘT PHẢI: Khung ảnh giáo viên (đã bỏ 2 sticker chéo) */}
+        <div className="relative mx-auto w-full max-w-md lg:max-w-none">
+          {/* Lớp nền nghiêng phía sau tạo chiều sâu Slide */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-2.5 rotate-2 rounded-[30px] bg-gradient-to-br from-[#06B6D4]/25 via-[#2563EB]/20 to-[#0F172A]/20"
+          />
+
+          <div className="relative aspect-[4/4.3] w-full overflow-hidden rounded-[26px] border-4 border-white bg-slate-100 shadow-[0_24px_52px_-20px_rgba(15,23,42,0.28)] ring-1 ring-slate-200/80">
+            <img
+              src="/images/giao-vien-nextclass.png"
+              alt="Giáo viên sử dụng NextClass quản lý lớp học"
+              className="h-full w-full object-cover object-[50%_25%]"
+            />
+          </div>
+        </div>
       </div>
     </section>
   );
 }
-
 function Pricing() {
   return (
-    <section id="bang-gia" className="scroll-mt-28 border-t border-slate-200 bg-[#F8FAFC] py-16 sm:py-20">
+    <section id="bang-gia" className="scroll-mt-20 border-t border-slate-200 bg-[#F8FAFC] py-11 sm:py-14">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
-        <div className="mx-auto max-w-2xl text-center">
-          <h2 className="font-heading text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">Bảng giá hợp đồng năm học</h2>
-          <p className="mt-3 text-sm leading-6 text-slate-600 sm:text-base">
-        
-          </p>
-        </div>
-        <div className="mx-auto mt-10 grid max-w-4xl items-stretch grid-cols-1 gap-8 md:grid-cols-2">
+        <SectionHeading title="Bảng giá gói năm học" />
+        <div className="mx-auto mt-10 grid max-w-4xl grid-cols-1 items-stretch gap-8 md:grid-cols-2">
           <PriceCard
             name="NextClass Plus"
             price="3.500.000đ"
@@ -223,48 +476,52 @@ function PriceCard({
 }) {
   return (
     <article
-      className={`relative flex h-full flex-col rounded-2xl p-6 ${
+      className={`relative flex flex-col rounded-2xl bg-white p-7 sm:p-8 ${
         featured
-          ? "border-2 border-[#2563EB] bg-gradient-to-b from-blue-50/40 to-white shadow-xl shadow-blue-900/5"
-          : "border border-slate-200 bg-white"
+          ? "border-2 border-[#2563EB] shadow-[0_28px_56px_-28px_rgba(37,99,235,0.5)] md:-my-2"
+          : "border border-[#E2E8F0] shadow-sm"
       }`}
     >
       {badge ? (
-        <p className="absolute -top-3 left-6 rounded-full bg-[#2563EB] px-3 py-1 text-xs font-semibold text-white">
+        <p className="absolute -top-3 left-8 rounded-full bg-[#2563EB] px-3.5 py-1 text-xs font-semibold text-white shadow-sm">
           {badge}
         </p>
       ) : null}
 
-      <h3 className={`font-heading text-xl font-extrabold text-slate-900 ${badge ? "mt-2" : ""}`}>
-        {name}
-      </h3>
+      <h3 className={`font-heading text-xl font-extrabold text-slate-900 ${badge ? "mt-1" : ""}`}>{name}</h3>
 
-      {description ? (
-        <p className="mt-1.5 text-sm leading-6 text-slate-600">{description}</p>
-      ) : null}
+      {description ? <p className="mt-1.5 text-sm leading-6 text-slate-600">{description}</p> : null}
 
-      <div className="mt-4 flex items-baseline gap-1.5">
-        <span className="font-heading text-3xl font-extrabold tracking-tight text-slate-900">
+      <div className="mt-4 flex items-baseline gap-2">
+        <span className="font-heading text-4xl font-extrabold tracking-tight text-slate-900 sm:text-[2.6rem]">
           {price}
         </span>
-        <span className="whitespace-nowrap text-sm font-medium text-slate-500">
-          / năm đầu
-        </span>
+        <span className="whitespace-nowrap text-sm font-medium text-slate-500">/ năm đầu</span>
       </div>
 
-      <p className="mt-1 text-xs text-slate-500">({monthly})</p>
-      <p className="mt-2 text-sm text-slate-500">{renew}</p>
+      <p className="mt-1.5 text-sm text-slate-500">({monthly})</p>
+      <p
+        className={`mt-4 rounded-lg px-3.5 py-2.5 text-sm text-slate-600 ring-1 ring-inset ${
+          featured ? "bg-blue-50/70 ring-blue-100" : "bg-slate-50 ring-slate-200"
+        }`}
+      >
+        {renew}
+      </p>
 
-      <ul className="mt-5 flex-1 space-y-2.5 text-sm leading-6 text-slate-700">
+      <div className="my-5 border-t border-dashed border-slate-200" />
+
+      <ul className="flex-1 space-y-2.5 text-sm leading-6 text-slate-700">
         {features.map((feature) => (
-          <li key={feature} className="flex items-start gap-2">
-            <Check className="mt-1 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+          <li key={feature} className="flex items-start gap-3">
+            <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-50 text-[#2563EB]">
+              <Check className="h-3 w-3" strokeWidth={3.5} aria-hidden="true" />
+            </span>
             {feature}
           </li>
         ))}
       </ul>
 
-      <div className="mt-6">
+      <div className="mt-7">
         <TrialSignupButton fullWidth plan={plan} label={actionLabel} variant={actionVariant} />
       </div>
     </article>
@@ -272,52 +529,136 @@ function PriceCard({
 }
 
 function Reviews() {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [canPrev, setCanPrev] = useState(false);
+  const [canNext, setCanNext] = useState(true);
+
+  const updateScrollState = () => {
+    const el = trackRef.current;
+    if (!el) return;
+    setCanPrev(el.scrollLeft > 4);
+    setCanNext(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  };
+
+  useEffect(() => {
+    updateScrollState();
+    window.addEventListener("resize", updateScrollState);
+    return () => window.removeEventListener("resize", updateScrollState);
+  }, []);
+
+  const slide = (direction: -1 | 1) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const firstCard = el.firstElementChild as HTMLElement | null;
+    const step = firstCard ? firstCard.offsetWidth + 24 : el.clientWidth * 0.8;
+    el.scrollBy({ left: direction * step, behavior: "smooth" });
+  };
+
   return (
-    <section id="danh-gia" className="scroll-mt-28 border-t border-slate-200 bg-white py-16 sm:py-20">
+    <section
+      id="danh-gia"
+      className="scroll-mt-20 overflow-x-clip border-t border-slate-200 bg-white py-11 sm:py-14"
+    >
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
-        <h2 className="font-heading text-center text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-          Chia sẻ từ các thầy cô
-        </h2>
-        <p className="mx-auto mt-3 max-w-2xl text-center text-sm leading-6 text-slate-600 sm:text-base">
-          Trải nghiệm thực tế của các giáo viên đang dùng NextClass
-        </p>
-        <div className="mt-8 grid gap-4 lg:grid-cols-3">
-          {LANDING_REVIEWS.map((review) => {
-            const initials = review.name
-              .split(" ")
-              .map((part) => part[0])
-              .join("")
-              .slice(0, 2)
-              .toUpperCase();
-            return (
-              <article key={review.name} className="flex flex-col rounded-2xl border border-slate-200 bg-white p-4">
-                <div className="flex items-center gap-3">
-                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-blue-50 font-heading text-sm font-bold text-[#2563EB]">
-                    {initials}
-                  </span>
-                  <div>
-                    <p className="font-semibold text-slate-900">
-                      {review.name}
-                      <span className="font-normal text-slate-500"> • {review.schoolOrClass}</span>
-                    </p>
-                    <p className="text-sm tracking-wide text-amber-400" aria-label="5 sao">
-                      ★★★★★
-                    </p>
+        <SectionHeading
+          title="Chia sẻ từ các thầy cô"
+          subtitle="Trải nghiệm thực tế của các giáo viên đang dùng NextClass"
+        />
+
+        <div className="relative mt-8">
+          <button
+            type="button"
+            onClick={() => slide(-1)}
+            disabled={!canPrev}
+            aria-label="Xem đánh giá trước"
+            className="hidden xl:inline-flex absolute -left-14 top-1/2 z-10 h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#0F172A] shadow-sm transition hover:border-[#2563EB] hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-[#E2E8F0] disabled:hover:text-[#0F172A]"
+          >
+            <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+          </button>
+
+          <div
+            ref={trackRef}
+            onScroll={updateScrollState}
+            className="flex snap-x snap-mandatory gap-6 overflow-x-auto scroll-smooth pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {LANDING_REVIEWS.map((review) => {
+              const initials = review.name
+                .split(" ")
+                .map((part) => part[0])
+                .join("")
+                .slice(0, 2)
+                .toUpperCase();
+              return (
+                <article
+                  key={review.name}
+                  className="flex w-full shrink-0 snap-start flex-col rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-sm md:w-[calc(50%-12px)] lg:w-[calc(33.333%-16px)]"
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#0F172A] font-heading text-sm font-bold text-white">
+                      {initials}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">
+                        {review.name}
+                        <span className="font-normal text-slate-500"> • {review.schoolOrClass}</span>
+                      </p>
+                      <p className="text-sm tracking-wide text-amber-400" aria-label="5 sao">
+                        ★★★★★
+                      </p>
+                    </div>
                   </div>
-                </div>
-                {review.imageUrl ? (
-                  <img
-                    src={review.imageUrl}
-                    alt={`Tin nhắn Zalo của ${review.name}`}
-                    className="mt-4 aspect-[4/5] w-full rounded-xl border border-slate-200 object-cover"
-                  />
-                ) : (
-                  <ZaloPreview sender={review.chatPreview.sender} message={review.chatPreview.message} reply={review.chatPreview.reply} time={review.chatPreview.time} />
-                )}
-                <blockquote className="mt-4 border-l-2 border-slate-200 pl-3 text-sm leading-6 text-slate-700">{review.quote}</blockquote>
-              </article>
-            );
-          })}
+                  {review.imageUrl ? (
+                    <img
+                      src={review.imageUrl}
+                      alt={`Tin nhắn Zalo của ${review.name}`}
+                      className="mt-4 aspect-[4/5] w-full rounded-xl border border-slate-200 object-cover"
+                    />
+                  ) : (
+                    <ZaloPreview
+                      sender={review.chatPreview.sender}
+                      message={review.chatPreview.message}
+                      reply={review.chatPreview.reply}
+                      time={review.chatPreview.time}
+                    />
+                  )}
+                  <blockquote className="mt-4 flex-1 border-l-2 border-[#2563EB] pl-4 text-[15px] leading-6 text-slate-700">
+                    {review.quote}
+                  </blockquote>
+                </article>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => slide(1)}
+            disabled={!canNext}
+            aria-label="Xem đánh giá tiếp theo"
+            className="hidden xl:inline-flex absolute -right-14 top-1/2 z-10 h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#0F172A] shadow-sm transition hover:border-[#2563EB] hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-[#E2E8F0] disabled:hover:text-[#0F172A]"
+          >
+            <ChevronRight className="h-5 w-5" aria-hidden="true" />
+          </button>
+
+          <div className="mt-5 flex items-center justify-center gap-3 xl:hidden">
+            <button
+              type="button"
+              onClick={() => slide(-1)}
+              disabled={!canPrev}
+              aria-label="Xem đánh giá trước"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#0F172A] shadow-sm transition hover:border-[#2563EB] hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => slide(1)}
+              disabled={!canNext}
+              aria-label="Xem đánh giá tiếp theo"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#0F172A] shadow-sm transition hover:border-[#2563EB] hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <ChevronRight className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -326,18 +667,21 @@ function Reviews() {
 
 function ZaloPreview({ sender, message, reply, time }: { sender: string; message: string; reply: string; time: string }) {
   return (
-    <div className="mt-4 rounded-xl border border-slate-200 bg-[#E7F3FF] p-3">
-      <p className="text-xs font-bold text-[#0068FF]">Zalo</p>
-      <div className="mt-2 max-w-[92%] rounded-2xl rounded-tl-md bg-white px-3 py-2 text-sm leading-5 text-slate-800">
-        <p className="text-[11px] font-semibold text-slate-500">{sender}</p>
-        <p>{message}</p>
-        <p className="mt-1 text-right text-[10px] text-slate-400">{time}</p>
+    <div className="mt-4 overflow-hidden rounded-xl border border-[#CFE3FF] bg-[#EAF3FF]">
+      <div className="flex items-center gap-2 border-b border-[#CFE3FF] bg-white/70 px-3 py-2">
+        <span className="h-2 w-2 rounded-full bg-[#0068FF]" aria-hidden="true" />
+        <p className="text-xs font-bold text-[#0068FF]">Zalo</p>
       </div>
-      <div className="mt-2 ml-auto max-w-[92%] rounded-2xl rounded-tr-md bg-[#0068FF] px-3 py-2 text-sm leading-5 text-white">
-        <p>{reply}</p>
-        <p className="mt-1 text-right text-[10px] text-white/80">
-          {time} · Đã xem
-        </p>
+      <div className="space-y-2 p-3">
+        <div className="max-w-[92%] rounded-2xl rounded-tl-md bg-white px-3 py-2 text-sm leading-5 text-slate-800 shadow-sm">
+          <p className="text-[11px] font-semibold text-slate-500">{sender}</p>
+          <p>{message}</p>
+          <p className="mt-1 text-right text-[10px] text-slate-400">{time}</p>
+        </div>
+        <div className="ml-auto max-w-[92%] rounded-2xl rounded-tr-md bg-[#0068FF] px-3 py-2 text-sm leading-5 text-white shadow-sm">
+          <p>{reply}</p>
+          <p className="mt-1 text-right text-[10px] text-white/80">{time} · Đã xem</p>
+        </div>
       </div>
     </div>
   );
@@ -345,31 +689,36 @@ function ZaloPreview({ sender, message, reply, time }: { sender: string; message
 
 function Faq() {
   return (
-    <section id="hoi-dap" className="scroll-mt-28 border-t border-slate-200 bg-[#F8FAFC] py-16 sm:py-20">
+    <section id="hoi-dap" className="scroll-mt-20 border-t border-slate-200 bg-[#F8FAFC] py-11 sm:py-14">
       <div className="mx-auto grid max-w-6xl gap-8 px-4 sm:px-6 lg:grid-cols-[minmax(0,0.72fr)_minmax(0,1.28fr)] lg:gap-12">
-        <div className="lg:sticky lg:top-28 lg:self-start">
-          <h2 className="font-heading text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">Hỏi đáp</h2>
-         
-          <div className="mt-5 flex flex-col gap-2 sm:flex-row lg:flex-col">
-            <TrialSignupButton label="Dùng thử 7 ngày miễn phí" />
-            <a
-              href={ZALO_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-900 hover:border-[#2563EB]"
-            >
-              Liên hệ Zalo
-            </a>
-          </div>
+        <div className="lg:sticky lg:top-20 lg:self-start">
+          <h2 className="font-heading text-balance text-2xl font-extrabold tracking-tight text-slate-900 sm:text-4xl sm:leading-[1.15]">
+            Câu hỏi thường gặp
+          </h2>
+          <a
+            href={ZALO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-6 inline-flex w-fit items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-6 py-3 text-sm font-semibold text-white shadow-[0_12px_24px_-12px_rgba(37,99,235,0.6)] transition hover:bg-[#1D4ED8] sm:w-auto"
+          >
+            <MessageCircle className="h-4 w-4" aria-hidden="true" />
+            Liên hệ Zalo
+          </a>
         </div>
-        <div className="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+        <div className="space-y-3">
           {HOME_FAQS.map((item, index) => (
-            <details key={item.question} open={index === 0} className="group px-4 py-3">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-semibold text-slate-900 [&::-webkit-details-marker]:hidden">
-                {item.question}
-                <ChevronDown className="h-4 w-4 shrink-0 text-slate-400 transition group-open:rotate-180" aria-hidden="true" />
+            <details
+              key={item.question}
+              open={index === 0}
+              className="group rounded-2xl border border-[#E2E8F0] bg-white px-5 py-4 shadow-sm transition open:border-blue-200 open:shadow-md"
+            >
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-semibold text-slate-900 [&::-webkit-details-marker]:hidden">
+                <span>{item.question}</span>
+                <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500 transition group-open:rotate-180 group-open:bg-[#2563EB] group-open:text-white">
+                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                </span>
               </summary>
-              <p className="mt-2 pr-6 text-sm leading-6 text-slate-600">{item.answer}</p>
+              <p className="mt-3 pr-10 text-sm leading-6 text-slate-600">{item.answer}</p>
             </details>
           ))}
         </div>
@@ -378,79 +727,51 @@ function Faq() {
   );
 }
 
-function ClosingBanner() {
-  return (
-    <section className="bg-white px-4 pb-16 sm:px-6 sm:pb-20">
-      <div className="mx-auto max-w-6xl rounded-3xl bg-[#0F172A] px-6 py-10 text-white sm:px-10 sm:py-12">
-        <h2 className="font-heading max-w-2xl text-2xl font-extrabold tracking-tight sm:text-3xl">
-          Sẵn sàng trải nghiệm lớp học gọn gàng hơn ngay hôm nay?
-        </h2>
-        <p className="mt-3 max-w-xl text-sm leading-6 text-slate-300">
-          Dùng thử 7 ngày trên chính lớp của thầy cô
-        </p>
-        <div className="mt-6">
-          <TrialSignupButton label="Dùng thử 7 ngày miễn phí" />
-        </div>
-      </div>
-    </section>
-  );
-}
-
 function SiteFooter() {
   return (
-    <footer className="border-t border-[#E2E8F0] bg-white">
-      <div className="mx-auto grid max-w-6xl gap-8 px-4 py-12 sm:px-6 md:grid-cols-2 lg:grid-cols-4">
+    <footer className="border-t border-[#E2E8F0] bg-[#F8FAFC]">
+      <div className="mx-auto grid max-w-6xl gap-10 px-4 py-10 sm:px-6 md:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1.2fr]">
         <div>
           <NextClassLogo size="sm" />
-          <p className="mt-3 text-sm leading-6 text-[#475569]">
+          <p className="mt-4 max-w-xs text-sm leading-6 text-slate-600">
             Điểm danh, chấm bài và gửi phiếu Zalo cho lớp dạy thêm. Phụ huynh không cần tải app.
           </p>
-          <div className="mt-4 flex gap-2">
-          <Social href="https://www.facebook.com/Nextclass.vn" label="Facebook">
-  <svg
-    viewBox="0 0 24 24"
-    fill="currentColor"
-    className="h-4 w-4"
-    aria-hidden="true"
-  >
-    <path d="M14 13.5h2.5l1-4H14v-2c0-1.03 0-2 2-2h1.5V2.14c-.326-.043-1.557-.14-2.857-.14C11.928 2 10 3.657 10 6.7v2.8H7v4h3V22h4v-8.5Z" />
-  </svg>
-</Social>
+          <div className="mt-5 flex gap-2">
+            <Social href="https://www.facebook.com/Nextclass.vn" label="Facebook">
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+                <path d="M14 13.5h2.5l1-4H14v-2c0-1.03 0-2 2-2h1.5V2.14c-.326-.043-1.557-.14-2.857-.14C11.928 2 10 3.657 10 6.7v2.8H7v4h3V22h4v-8.5Z" />
+              </svg>
+            </Social>
 
-<Social href="https://www.youtube.com/@NEXTCLASS-VN" label="YouTube">
-  <svg
-    viewBox="0 0 24 24"
-    fill="currentColor"
-    className="h-4 w-4"
-    aria-hidden="true"
-  >
-    <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
-  </svg>
-</Social>
+            <Social href="https://www.youtube.com/@NEXTCLASS-VN" label="YouTube">
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+                <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+              </svg>
+            </Social>
 
-<Social href="mailto:hotro@nextclass.vn" label="Email">
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className="h-4 w-4"
-    aria-hidden="true"
-  >
-    <rect width="20" height="16" x="2" y="4" rx="2" />
-    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-  </svg>
-</Social>
+            <Social href="mailto:hotro@nextclass.vn" label="Email">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-4 w-4"
+                aria-hidden="true"
+              >
+                <rect width="20" height="16" x="2" y="4" rx="2" />
+                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+              </svg>
+            </Social>
           </div>
         </div>
         <FooterCol title="Sản phẩm">
-          <FooterLink href="#so-sanh">So sánh</FooterLink>
-          <FooterLink href="#bang-gia">Bảng giá</FooterLink>
-          <FooterLink href="/demo">Lớp học mẫu</FooterLink>
-          <FooterLink href="/login">Đăng nhập</FooterLink>
-        </FooterCol>
+  <FooterLink href="#tinh-nang">Tính năng</FooterLink>
+  <FooterLink href="#huong-dan">Hướng dẫn</FooterLink>
+  <FooterLink href="#bang-gia">Bảng giá</FooterLink>
+  <FooterLink href="/demo">Lớp học mẫu</FooterLink>
+</FooterCol>
         <FooterCol title="Hỗ trợ">
           <FooterLink href="#hoi-dap">Hỏi đáp</FooterLink>
           <FooterLink href="#danh-gia">Đánh giá</FooterLink>
@@ -458,25 +779,32 @@ function SiteFooter() {
           <FooterLink href="/chinh-sach">Chính sách bảo mật</FooterLink>
         </FooterCol>
         <div>
-          <p className="text-sm font-semibold">Liên hệ</p>
-          <a href="mailto:hotro@nextclass.vn" className="mt-3 block text-sm text-[#334155] hover:text-[#2563EB]">
-            hotro@nextclass.vn
+          <p className="text-sm font-semibold text-slate-900">Liên hệ</p>
+          <a
+            href="mailto:hotro@nextclass.vn"
+            className="mt-3 block text-sm text-slate-600 transition hover:text-[#2563EB]"
+          >
+            Email: hotro@nextclass.vn
           </a>
-          <a href={`tel:${SUPPORT_PHONE.replace(/\s/g, "")}`} className="mt-1 block text-sm text-[#334155] hover:text-[#2563EB]">
-            Zalo {SUPPORT_PHONE}
+          <a
+            href={`tel:${SUPPORT_PHONE.replace(/\s/g, "")}`}
+            className="mt-1.5 block text-sm text-slate-600 transition hover:text-[#2563EB]"
+          >
+            Zalo: {SUPPORT_PHONE}
           </a>
           <a
             href={ZALO_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="mt-4 inline-flex rounded-full bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+            className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_12px_24px_-12px_rgba(37,99,235,0.6)] transition hover:bg-[#1D4ED8]"
           >
+            <MessageCircle className="h-4 w-4" aria-hidden="true" />
             Liên hệ Zalo
           </a>
         </div>
       </div>
       <div className="border-t border-[#E2E8F0]">
-        <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-4 text-xs text-[#64748B] sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-5 text-xs text-[#64748B] sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p>© {new Date().getFullYear()} Công ty TNHH Công nghệ Giáo dục NextClass</p>
           <div className="flex gap-4">
             <FooterLink href="/dieu-khoan">Điều khoản sử dụng</FooterLink>
@@ -491,28 +819,37 @@ function SiteFooter() {
 function FooterCol({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div>
-      <p className="text-sm font-semibold">{title}</p>
-      <div className="mt-3 flex flex-col gap-2">{children}</div>
+      <p className="text-sm font-semibold text-slate-900">{title}</p>
+      <div className="mt-3 flex flex-col gap-2.5">{children}</div>
     </div>
   );
 }
 
 function FooterLink({ href, children }: { href: string; children: ReactNode }) {
+  const className = "text-sm text-slate-600 transition hover:text-[#2563EB]";
+  if (href.startsWith("/")) {
+    return (
+      <Link href={href} className={className}>
+        {children}
+      </Link>
+    );
+  }
   return (
-    <a href={href} className="text-sm text-[#334155] hover:text-[#2563EB]">
+    <a href={href} className={className}>
       {children}
     </a>
   );
 }
 
 function Social({ href, label, children }: { href: string; label: string; children: ReactNode }) {
+  const isExternal = href.startsWith("http");
   return (
     <a
       href={href}
-      target="_blank"
-      rel="noopener noreferrer"
+      target={isExternal ? "_blank" : undefined}
+      rel={isExternal ? "noopener noreferrer" : undefined}
       aria-label={label}
-      className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#E2E8F0] text-sm font-semibold text-[#0F172A] hover:border-[#2563EB] hover:text-[#2563EB]"
+      className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#0F172A] transition hover:border-[#2563EB] hover:bg-[#2563EB] hover:text-white"
     >
       {children}
     </a>

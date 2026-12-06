@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { NextClassLogo } from "@/components/NextClassLogo";
 
 const NAV = [
-  { href: "#so-sanh", id: "so-sanh", label: "So sánh" },
+  { href: "#tinh-nang", id: "tinh-nang", label: "Tính năng" },
+  { href: "#huong-dan", id: "huong-dan", label: "Hướng dẫn" },
   { href: "#bang-gia", id: "bang-gia", label: "Bảng giá" },
   { href: "#danh-gia", id: "danh-gia", label: "Đánh giá" },
   { href: "#hoi-dap", id: "hoi-dap", label: "Hỏi đáp" },
@@ -35,8 +36,13 @@ export function SiteHeader() {
   return (
     <header className="sticky top-0 z-40 border-b border-[#E2E8F0] bg-white/90 backdrop-blur-md">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <Link href="/" aria-label="NextClass">
-          <NextClassLogo size="sm" />
+        <Link href="/" aria-label="NextClass" className="inline-flex items-center">
+          <span className="sm:hidden">
+            <NextClassLogo size="md" />
+          </span>
+          <span className="hidden sm:inline-flex">
+            <NextClassLogo size="lg" />
+          </span>
         </Link>
         <nav className="hidden items-center gap-1 lg:flex" aria-label="Mục lục">
           {NAV.map((item) => (

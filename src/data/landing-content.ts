@@ -75,7 +75,7 @@ export const JOURNEY_STEPS = [
   },
   {
     index: "03",
-    icon: "domain",
+    icon: "",
     title: "Chốt gói đăng ký ",
     text: "Chỉ thanh toán khi thực sự hài lòng. Giữ nguyên 100% dữ liệu 7 ngày dùng thử.",
   },
@@ -159,7 +159,7 @@ export const HOME_FAQS = [
   {
     question: "Gói Plus và gói Pro khác nhau điểm nào quan trọng nhất?",
     answer:
-      "Gói Plus giúp quản lý lớp, quản lý học phí. GóiPro có AI chấm bài, nhận xét, thống kê phổ điểm, gửi phiếu báo điểm nhanh gọn",
+      "Gói Plus giúp quản lý lớp, quản lý học phí. Gói Pro có AI chấm bài, nhận xét, thống kê phổ điểm, gửi phiếu báo điểm nhanh gọn",
   },
 ] as const;
 
