@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans, Be_Vietnam_Pro } from "next/font/google";
+import { ZaloFloatingButton } from "@/components/ZaloFloatingButton";
 import "./globals.css";
 
 const SITE = "https://nextclass.vn";
@@ -49,7 +50,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="vi" className={`${jakarta.variable} ${beVietnam.variable} scroll-smooth`} suppressHydrationWarning>
-      <body className="bg-[#F8FAFC] text-[#0F172A] antialiased" suppressHydrationWarning>{children}</body>
+      <body className="bg-[#F8FAFC] text-[#0F172A] antialiased" suppressHydrationWarning>
+        {children}
+        <ZaloFloatingButton />
+      </body>
     </html>
   );
 }

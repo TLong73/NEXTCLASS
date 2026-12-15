@@ -102,9 +102,6 @@ export function CreateAssignmentModal({ isOpen, onClose }: { isOpen: boolean; on
               <h2 id="assignment-title" className="font-heading text-lg font-extrabold">
                 Link nộp bài cho học sinh
               </h2>
-              <p className="text-sm leading-6 text-[#475569]">
-                Gửi link này vào nhóm Zalo. Học sinh chọn tên và nộp trên một màn hình, không cần đăng nhập.
-              </p>
               <p className="break-all rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-3 text-sm font-medium">{link}</p>
               <button
                 type="button"
@@ -120,9 +117,6 @@ export function CreateAssignmentModal({ isOpen, onClose }: { isOpen: boolean; on
                 <h2 id="assignment-title" className="font-heading text-lg font-extrabold">
                   Tạo bài kiểm tra
                 </h2>
-                <p className="mt-1 text-sm leading-6 text-[#475569]">
-                  Đề PDF vẫn gửi trên Zalo. Ở đây chỉ bật các phần có trong đề và khóa khung chấm bằng ảnh lời giải mẫu.
-                </p>
               </div>
               <label className="block text-sm font-medium">
                 Tên bài kiểm tra
@@ -148,7 +142,6 @@ export function CreateAssignmentModal({ isOpen, onClose }: { isOpen: boolean; on
                 on={draft.part2.enabled}
                 onToggle={() => patch({ part2: { ...draft.part2, enabled: !draft.part2.enabled } })}
               >
-                <p className="text-xs leading-5 text-[#64748B]">Mỗi câu tối đa 1,0đ: đúng 1 ý 0,1 · 2 ý 0,25 · 3 ý 0,5 · 4 ý 1,0.</p>
                 <Field label="Số câu" value={String(draft.part2.count)} onChange={(value) => patch({ part2: { ...draft.part2, count: Number(value) || 0 } })} />
                 <Field label="Đáp án từng câu (Đ/S)" value={draft.part2.key} onChange={(value) => patch({ part2: { ...draft.part2, key: value } })} />
               </Section>
@@ -157,7 +150,6 @@ export function CreateAssignmentModal({ isOpen, onClose }: { isOpen: boolean; on
                 on={draft.part3.enabled}
                 onToggle={() => patch({ part3: { ...draft.part3, enabled: !draft.part3.enabled } })}
               >
-                <p className="text-xs leading-5 text-[#64748B]">Mỗi câu 0,50đ. Đáp án cách nhau bởi dấu |. Dấu phẩy và dấu chấm đều được nhận.</p>
                 <Field label="Đáp án số" value={draft.part3.answers} onChange={(value) => patch({ part3: { ...draft.part3, answers: value } })} />
               </Section>
               <Section
@@ -165,9 +157,6 @@ export function CreateAssignmentModal({ isOpen, onClose }: { isOpen: boolean; on
                 on={draft.essay.enabled}
                 onToggle={() => patch({ essay: { ...draft.essay, enabled: !draft.essay.enabled } })}
               >
-                <p className="text-xs leading-5 text-[#64748B]">
-                  AI chỉ đối chiếu ảnh bài làm với ảnh lời giải mẫu này, không tự giải đề.
-                </p>
                 <ul className="space-y-2">
                   {draft.essay.questions.map((question, index) => (
                     <li key={question.id} className="grid grid-cols-[1fr_5.5rem_auto] gap-2">

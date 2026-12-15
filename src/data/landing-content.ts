@@ -30,9 +30,9 @@ export const COMPARE_ROWS = [
   },
   {
     icon: "excused",
-    task: "Nghỉ phép, học bù",
+    task: "Buổi nghỉ",
     old: "Ghi nháp bên lề, cuối tháng dễ tính sai buổi",
-    next: "Tự động tính toán số buổi học thực tế",
+    next: "Buổi nghỉ không tính tiền. Cuối tháng cộng các buổi có mặt",
   },
   {
     icon: "grade",
@@ -84,7 +84,7 @@ export const JOURNEY_STEPS = [
 export const PLUS_FEATURES = [
   "Không giới hạn số lớp và học sinh",
   "Quản lý lớp học thông minh",
-  "Tự động tính buổi nghỉ phép, học bù",
+  "Chỉ tính học phí các buổi có mặt",
   "Tạo phiếu học phí kèm mã QR",
   "Quản lý công nợ và lịch sử thu phí từng kỳ",
 ] as const;
@@ -125,11 +125,11 @@ export const LANDING_REVIEWS: LandingReview[] = [
     name: "Thầy Nam",
     subject: "Hóa học",
     schoolOrClass: "Hóa học 12 (28 HS)",
-    quote: "Em nghỉ có phép không bị tính buổi. Hôm học bù cũng không thu thêm. Sổ giấy hay nhầm chỗ này.",
+    quote: "Em nghỉ thì không tính buổi. Cuối tháng chỉ cộng các buổi có mặt, đỡ ngồi đếm sổ.",
     chatPreview: {
       sender: "Phụ huynh Phúc",
-      message: "Em tuần trước xin nghỉ có phép, buổi học bù có bị tính thêm không thầy?",
-      reply: "Không tính thêm. Nghỉ có phép được học bù, buổi bù không thu.",
+      message: "Em tuần trước nghỉ, tháng này có bị tính buổi đó không thầy?",
+      reply: "Không tính. Thầy chỉ thu các buổi em có mặt.",
       time: "19:41",
     },
   },
@@ -145,8 +145,8 @@ export const HOME_FAQS = [
     answer: "Không. Đề PDF hoặc ảnh vẫn gửi nhóm Zalo như cũ. Học sinh chỉ tô đáp án trên phiếu điện tử.",
   },
   {
-    question: "Quy tắc tính buổi nghỉ có phép và học bù hoạt động thế nào?",
-    answer: "Nghỉ có phép không thu tiền, được học bù. Buổi học bù không thu thêm. Nghỉ không phép vẫn tính tiền.",
+    question: "Buổi nghỉ có tính học phí không?",
+    answer: "Không. Chỉ tính các buổi Có mặt. Cả lớp đổi lịch thì mở đúng ngày học mới rồi điểm danh.",
   },
   {
     question: "Dữ liệu học sinh của lớp có được bảo mật riêng biệt không?",

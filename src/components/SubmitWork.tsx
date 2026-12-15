@@ -82,7 +82,6 @@ export function SubmitWork({ slug }: { slug: string }) {
       <NextClassLogo size="sm" />
       <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-[#2563EB]">/nop-bai/{slug}</p>
       <h1 className="font-heading mt-1 text-2xl font-extrabold leading-tight">{assignment.title}</h1>
-      <p className="mt-2 text-sm leading-6 text-[#475569]">Chọn đúng tên của em. Không cần đăng nhập.</p>
 
       <label className="mt-4 block text-sm font-medium">
         Tên học sinh
@@ -199,7 +198,6 @@ export function SubmitWork({ slug }: { slug: string }) {
       {assignment.essay.enabled ? (
         <section className="mt-4 rounded-xl border border-[#E2E8F0] bg-white p-3">
           <h2 className="font-heading text-base font-bold">Ảnh bài làm tự luận</h2>
-          <p className="mt-1 text-sm text-[#64748B]">Tối đa 3 ảnh trang vở.</p>
           <label className="mt-3 flex w-full items-center justify-center rounded-lg bg-[#2563EB] px-4 py-4 text-center text-sm font-semibold text-white">
             Chụp ảnh bài làm tự luận (1–3 ảnh)
             <input

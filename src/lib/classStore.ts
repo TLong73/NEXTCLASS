@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { classes as sampleClasses, exam as samplePaper, mockAttemptsFor, studentsIn, type DemoAttempt, type DemoStudent } from "@/data/mockDemoData";
-import type { AttendanceBase, TodayStatus } from "@/lib/billing";
+import { normalizeStatus, type AttendanceBase, type BillingMode, type TodayStatus } from "@/lib/billing";
+import { detectHonorific, type Honorific } from "@/lib/honorific";
 import type { Choice } from "@/lib/grading";
 import { getSupabase } from "@/lib/supabaseClient";
 
@@ -22,22 +23,59 @@ export type ClassRoom = {
   sessions: ClassSession[];
   plannedSessions: number;
   packageSize: number;
+  billingMode: BillingMode;
 };
+
+export type PlanTier = "trial" | "plus" | "pro" | "plus_yearly" | "pro_yearly";
+
+export type DemoTab = "classroom" | "grade" | "tuition";
 
 export type WorkspaceProfile = {
   teacherName: string;
   subject: string;
+  trialStartedAt?: string;
+  planTier?: PlanTier;
+  honorific?: Honorific;
+  email?: string;
+  avatarUrl?: string;
 };
 
 export type StoredExam = {
   id: string;
+  slug: string;
   classId: string;
   title: string;
   date: string;
   part1: Choice[];
   part2: [boolean, boolean, boolean, boolean][];
   part3: string[];
+  accepting?: boolean;
+  reveal?: boolean;
 };
+
+export function examSlug(exam: { id: string; slug?: string }) {
+  const raw = (exam.slug || exam.id).toLowerCase().replace(/[^a-z0-9]/g, "");
+  return raw.slice(0, 24) || "bai";
+}
+
+export function trialDaysLeft(profile: WorkspaceProfile | null, now = Date.now()) {
+  if (!profile) return 7;
+  const started = profile.trialStartedAt ? new Date(profile.trialStartedAt).getTime() : now;
+  const left = Math.ceil((started + 7 * 24 * 60 * 60 * 1000 - now) / (24 * 60 * 60 * 1000));
+  return Math.max(0, Math.min(7, left));
+}
+
+export function hasYearPlan(profile: WorkspaceProfile | null) {
+  const tier = profile?.planTier;
+  return tier === "plus" || tier === "pro" || tier === "plus_yearly" || tier === "pro_yearly";
+}
+
+export function canUseGrade(profile: WorkspaceProfile | null, now = Date.now()) {
+  const tier = profile?.planTier;
+  if (tier === "pro" || tier === "pro_yearly") return true;
+  if (tier === "plus" || tier === "plus_yearly") return false;
+  return trialDaysLeft(profile, now) > 0;
+}
 
 export type PaymentStatus = "unsent" | "sent" | "paid";
 export type PaymentMethod = "transfer" | "cash";
@@ -140,7 +178,8 @@ export function sessionMarks(
   const prefix = `${classId}:${studentId}:`;
   return Object.entries(attendance)
     .filter(([key]) => key.startsWith(prefix))
-    .map(([key, status]) => ({ date: key.slice(prefix.length), status }))
+    .map(([key, status]) => ({ date: key.slice(prefix.length), status: normalizeStatus(status) }))
+    .filter((item): item is { date: string; status: TodayStatus } => Boolean(item.status))
     .filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date))
     .sort((a, b) => b.date.localeCompare(a.date));
 }
@@ -151,7 +190,7 @@ export function readStatus(
   studentId: string,
   date: string,
 ): TodayStatus | undefined {
-  return attendance[attendanceKey(classId, studentId, date)] ?? attendance[`${classId}:${studentId}`];
+  return normalizeStatus(attendance[attendanceKey(classId, studentId, date)] ?? attendance[`${classId}:${studentId}`]);
 }
 
 const KEY = "nextclass-workspace-v2";
@@ -240,8 +279,7 @@ function isoDate(date: Date) {
 function sampleAttendance(classId: string, student: DemoStudent, weekdays: number[]) {
   const marks: TodayStatus[] = [
     ...Array.from({ length: student.attended }, () => "present" as const),
-    ...Array.from({ length: student.excused }, () => "excused" as const),
-    ...Array.from({ length: student.unexcused }, () => "unexcused" as const),
+    ...Array.from({ length: student.absent }, () => "absent" as const),
   ];
   const attendance: Record<string, TodayStatus> = {};
   const cursor = new Date(2026, 10, 30, 12);
@@ -264,8 +302,8 @@ function sampleExams(classId: string): StoredExam[] {
     part3: samplePaper.part3.map((question) => question.answer),
   };
   return [
-    { id: `${classId}:ks01`, classId, title: "Đề khảo sát Hàm số & Đạo hàm - Số 01", date: "2026-12-01", ...key },
-    { id: `${classId}:gk1`, classId, title: "Đề giữa kỳ I - Hàm số", date: "2026-11-15", ...key },
+    { id: `${classId}:ks01`, slug: `${classId}ks01`, classId, title: "Đề khảo sát Hàm số & Đạo hàm - Số 01", date: "2026-12-01", ...key },
+    { id: `${classId}:gk1`, slug: `${classId}gk1`, classId, title: "Đề giữa kỳ I - Hàm số", date: "2026-11-15", ...key },
   ];
 }
 
@@ -278,6 +316,7 @@ export function sampleRoom(profile: WorkspaceProfile | null): RoomState {
     sessions: SAMPLE_SESSIONS[item.id] ?? [],
     plannedSessions: item.plannedSessions,
     packageSize: item.packageSize,
+    billingMode: "postpaid",
   }));
   const students = classes.flatMap((item) => studentsIn(item.id).map((student) => ({ ...student, classId: item.id, note: "" })));
   const attendance = students.reduce<Record<string, TodayStatus>>((all, student) => {
@@ -285,7 +324,7 @@ export function sampleRoom(profile: WorkspaceProfile | null): RoomState {
     return { ...all, ...sampleAttendance(student.classId, student, weekdays) };
   }, {});
   return {
-    profile: profile ?? { teacherName: "Thầy Minh Quân", subject: "Toán" },
+    profile: profile ?? { teacherName: "Thầy Minh Quân", subject: "Toán", trialStartedAt: new Date().toISOString(), planTier: "trial" },
     classes,
     dismissedGuides: [],
     students,
@@ -303,18 +342,48 @@ export function sampleRoom(profile: WorkspaceProfile | null): RoomState {
   };
 }
 
-export function countMarks(marks: { status: TodayStatus }[]): AttendanceBase {
+export function countMarks(marks: { status: string }[]): AttendanceBase {
   let attended = 0;
-  let excused = 0;
-  let unexcused = 0;
-  let makeup = 0;
+  let absent = 0;
   for (const mark of marks) {
-    if (mark.status === "present") attended += 1;
-    else if (mark.status === "excused") excused += 1;
-    else if (mark.status === "unexcused") unexcused += 1;
-    else makeup += 1;
+    const status = normalizeStatus(mark.status);
+    if (status === "present") attended += 1;
+    else if (status === "absent") absent += 1;
   }
-  return { attended, excused: Math.max(0, excused - makeup), unexcused };
+  return { attended, absent };
+}
+
+function normalizeClass(room: ClassRoom): ClassRoom {
+  const mode = room.billingMode === "prepaid_monthly" || room.billingMode === "session_package" ? room.billingMode : "postpaid";
+  return {
+    ...room,
+    billingMode: mode,
+    sessions: room.sessions ?? [],
+    plannedSessions: room.plannedSessions || 8,
+    packageSize: room.packageSize || 8,
+  };
+}
+
+function normalizeProfile(profile?: WorkspaceProfile | null): WorkspaceProfile | null {
+  if (!profile?.teacherName) return null;
+  const planTier =
+    profile.planTier === "plus" || profile.planTier === "pro" || profile.planTier === "plus_yearly" || profile.planTier === "pro_yearly"
+      ? profile.planTier
+      : "trial";
+  const honorific = profile.honorific === "co" || profile.honorific === "thay" ? profile.honorific : detectHonorific(profile.teacherName) ?? undefined;
+  return {
+    teacherName: profile.teacherName,
+    subject: profile.subject || "Toán",
+    trialStartedAt: profile.trialStartedAt,
+    planTier,
+    honorific,
+    email: profile.email,
+    avatarUrl: profile.avatarUrl,
+  };
+}
+
+function normalizeExam(exam: StoredExam): StoredExam {
+  return { ...exam, slug: examSlug(exam), accepting: exam.accepting !== false, reveal: exam.reveal === true };
 }
 
 function normalizePaymentSetup(raw?: Partial<PaymentSetup>): PaymentSetup {
@@ -336,14 +405,19 @@ export function loadRoom(): RoomState {
     if (!raw) return emptyRoom();
     const parsed = JSON.parse(raw) as Partial<RoomState>;
     return {
-      profile: parsed.profile?.teacherName ? parsed.profile : null,
-      classes: parsed.classes ?? [],
+      profile: normalizeProfile(parsed.profile),
+      classes: (parsed.classes ?? []).map(normalizeClass),
       dismissedGuides: parsed.dismissedGuides ?? [],
       students: parsed.students ?? [],
-      attendance: parsed.attendance ?? {},
+      attendance: Object.fromEntries(
+        Object.entries(parsed.attendance ?? {}).flatMap(([key, status]) => {
+          const next = normalizeStatus(status);
+          return next ? [[key, next] as const] : [];
+        }),
+      ),
       scores: parsed.scores ?? {},
       attempts: parsed.attempts ?? [],
-      exams: parsed.exams ?? [],
+      exams: (parsed.exams ?? []).map(normalizeExam),
       payments: parsed.payments ?? [],
       paymentSetup: normalizePaymentSetup(parsed.paymentSetup),
     };
@@ -361,9 +435,15 @@ function saveRoom(next: RoomState) {
 export function useClassRoom() {
   const [state, setState] = useState<RoomState>(emptyRoom);
   const [ready, setReady] = useState(false);
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   useEffect(() => {
-    const sync = () => setState(loadRoom());
+    const sync = () => {
+      const next = loadRoom();
+      stateRef.current = next;
+      setState(next);
+    };
     sync();
     setReady(true);
     window.addEventListener(EVENT, sync);
@@ -375,7 +455,8 @@ export function useClassRoom() {
   }, []);
 
   function update(recipe: (current: RoomState) => RoomState) {
-    const next = recipe(state);
+    const next = recipe(stateRef.current);
+    stateRef.current = next;
     setState(next);
     saveRoom(next);
   }
@@ -387,7 +468,18 @@ export function useClassRoom() {
       return state.students.filter((student) => student.classId === classId);
     },
     setProfile(profile: WorkspaceProfile) {
-      update((current) => ({ ...current, profile }));
+      update((current) => ({
+        ...current,
+        profile: {
+          teacherName: profile.teacherName,
+          subject: profile.subject || current.profile?.subject || "Toán",
+          trialStartedAt: current.profile?.trialStartedAt ?? new Date().toISOString(),
+          planTier: current.profile?.planTier ?? "trial",
+          honorific: profile.honorific ?? current.profile?.honorific ?? detectHonorific(profile.teacherName) ?? undefined,
+          email: profile.email ?? current.profile?.email,
+          avatarUrl: profile.avatarUrl ?? current.profile?.avatarUrl,
+        },
+      }));
     },
     dismissGuide(id: string) {
       update((current) => ({
@@ -412,6 +504,7 @@ export function useClassRoom() {
         attempts: current.attempts.filter((item) => item.classId !== classId),
         exams: current.exams.filter((item) => item.classId !== classId),
         payments: current.payments.filter((item) => item.classId !== classId),
+        scores: Object.fromEntries(Object.entries(current.scores).filter(([key]) => !key.startsWith(`${classId}:`))),
         attendance: Object.fromEntries(Object.entries(current.attendance).filter(([key]) => !key.startsWith(`${classId}:`))),
       }));
     },
@@ -437,8 +530,7 @@ export function useClassRoom() {
             phone: row.phone,
             note: row.note ?? "",
             attended: 0,
-            excused: 0,
-            unexcused: 0,
+            absent: 0,
             remainingSessions: 0,
           })),
         ],
@@ -452,6 +544,12 @@ export function useClassRoom() {
       update((current) => ({
         ...current,
         attendance: { ...current.attendance, [key]: status },
+      }));
+    },
+    setExamAccess(examId: string, patch: { accepting?: boolean; reveal?: boolean }) {
+      update((current) => ({
+        ...current,
+        exams: current.exams.map((item) => (item.id === examId ? { ...item, ...patch } : item)),
       }));
     },
     markAll(classId: string, date: string, studentIds: string[], status: TodayStatus) {
@@ -566,6 +664,7 @@ export function useClassRoom() {
       sessionsCount: number;
       amount: number;
       paid: boolean;
+      packageCredit?: number;
     }) {
       update((current) => {
         const id = paymentId(input.classId, input.studentId, input.billingPeriod);
@@ -574,6 +673,10 @@ export function useClassRoom() {
         if (existing?.paidAt && !history.includes(existing.paidAt)) history.push(existing.paidAt);
         const now = new Date().toISOString();
         if (input.paid) history.push(now);
+        const wasPaid = existing?.status === "paid";
+        const applied = existing?.packageCredit ?? 0;
+        const credit = input.paid ? input.packageCredit ?? applied : 0;
+        const delta = input.paid && !wasPaid ? credit : !input.paid && wasPaid ? -applied : 0;
         const next: PaymentRecord = {
           id,
           tenantId: "demo",
@@ -587,11 +690,19 @@ export function useClassRoom() {
           paidAt: input.paid ? now : null,
           note: existing?.note ?? "",
           previousStatus: existing?.status,
-          packageCredit: existing?.packageCredit,
+          packageCredit: credit,
           paidHistory: history,
         };
         const payments = existing ? current.payments.map((item) => (item.id === id ? next : item)) : [next, ...current.payments];
-        return { ...current, payments };
+        const students =
+          delta === 0
+            ? current.students
+            : current.students.map((student) =>
+                student.classId === input.classId && student.id === input.studentId
+                  ? { ...student, remainingSessions: Math.max(0, student.remainingSessions + delta) }
+                  : student,
+              );
+        return { ...current, payments, students };
       });
     },
     setPaymentSetup(patch: Partial<PaymentSetup>) {
@@ -632,29 +743,42 @@ export function useClassRoom() {
 }
 
 async function syncSupabase(state: RoomState) {
-  const supabase = getSupabase();
-  if (!supabase) return;
+  try {
+    const supabase = getSupabase();
+    if (!supabase) return;
+    const { data: userData } = await supabase.auth.getUser();
+    if (!userData.user) return;
+    await pushWorkspace(supabase, state, userData.user.id);
+  } catch {
+    // Máy dùng thử vẫn giữ localStorage khi chưa đăng nhập hoặc bảng chưa khớp.
+  }
+}
+
+async function pushWorkspace(supabase: NonNullable<ReturnType<typeof getSupabase>>, state: RoomState, userId: string) {
   const students = state.students.map((student) => ({
     id: `${student.classId}:${student.id}`,
     class_id: student.classId,
     full_name: student.name,
     parent_phone: student.phone,
     attended: student.attended,
-    excused: student.excused,
-    unexcused: student.unexcused,
+    absent: student.absent,
     remaining_sessions: student.remainingSessions,
+    owner_id: userId,
   }));
   await supabase.from("students").upsert(students);
-  const attendance = Object.entries(state.attendance).map(([key, status]) => {
+  const attendance = Object.entries(state.attendance).flatMap(([key, status]) => {
+    const next = normalizeStatus(status);
+    if (!next) return [];
     const [classId, studentId, sessionDate] = key.split(":");
     const date = sessionDate ?? localISODate();
-    return {
+    return [{
       id: `${classId}:${studentId}:${date}`,
       class_id: classId,
       student_id: `${classId}:${studentId}`,
       session_date: date,
-      status,
-    };
+      status: next,
+      owner_id: userId,
+    }];
   });
   if (attendance.length) await supabase.from("attendance_records").upsert(attendance);
   const scores = Object.entries(state.scores).map(([key, score]) => {
@@ -664,6 +788,7 @@ async function syncSupabase(state: RoomState) {
       class_id: classId,
       student_id: `${classId}:${studentId}`,
       score,
+      owner_id: userId,
     };
   });
   if (scores.length) await supabase.from("exam_results").upsert(scores);
@@ -679,9 +804,10 @@ async function syncSupabase(state: RoomState) {
     payment_method: item.paymentMethod,
     paid_at: item.paidAt,
     note: item.note,
+    owner_id: userId,
   }));
   if (payments.length) await supabase.from("payment_records").upsert(payments);
-  const { data } = await supabase.from("tenants").select("id").limit(1);
+  const { data } = await supabase.from("tenants").select("id").eq("owner_id", userId).limit(1);
   const tenantId = data?.[0]?.id;
   if (!tenantId) return;
   await supabase

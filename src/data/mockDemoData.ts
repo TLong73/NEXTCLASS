@@ -14,8 +14,7 @@ export type DemoStudent = {
   name: string;
   phone: string;
   attended: number;
-  excused: number;
-  unexcused: number;
+  absent: number;
   remainingSessions: number;
 };
 
@@ -79,34 +78,34 @@ const people = [
   ["s12", "Lý Gia Bảo", "0989654312"],
 ] as const;
 
-const attendance: Record<string, Record<string, [number, number, number]>> = {
+const attendance: Record<string, Record<string, [number, number]>> = {
   "12a1": {
-    s1: [8, 1, 0],
-    s2: [8, 0, 0],
-    s3: [7, 1, 0],
-    s4: [8, 0, 1],
-    s5: [7, 2, 0],
-    s6: [8, 0, 0],
-    s7: [6, 1, 1],
-    s8: [8, 0, 0],
-    s9: [7, 1, 0],
-    s10: [8, 0, 0],
-    s11: [7, 1, 0],
-    s12: [8, 0, 1],
+    s1: [8, 1],
+    s2: [8, 0],
+    s3: [7, 1],
+    s4: [8, 1],
+    s5: [7, 2],
+    s6: [8, 0],
+    s7: [6, 2],
+    s8: [8, 0],
+    s9: [7, 1],
+    s10: [8, 0],
+    s11: [7, 1],
+    s12: [8, 1],
   },
   "9a": {
-    s1: [8, 0, 0],
-    s2: [7, 1, 0],
-    s3: [8, 0, 0],
-    s4: [6, 2, 0],
-    s5: [8, 0, 1],
-    s6: [7, 1, 0],
-    s7: [8, 0, 0],
-    s8: [7, 0, 0],
-    s9: [8, 1, 0],
-    s10: [6, 1, 1],
-    s11: [8, 0, 0],
-    s12: [7, 1, 0],
+    s1: [8, 0],
+    s2: [7, 1],
+    s3: [8, 0],
+    s4: [6, 2],
+    s5: [8, 1],
+    s6: [7, 1],
+    s7: [8, 0],
+    s8: [7, 0],
+    s9: [8, 1],
+    s10: [6, 2],
+    s11: [8, 0],
+    s12: [7, 1],
   },
 };
 
@@ -252,14 +251,13 @@ function sheetFor(classId: string, studentId: string, examId: string): SheetAnsw
 export function studentsIn(classId: string): DemoStudent[] {
   const rows = attendance[classId];
   return people.map(([id, name, phone]) => {
-    const [attended, excused, unexcused] = rows[id];
+    const [attended, absent] = rows[id];
     return {
       id,
       name,
       phone,
       attended,
-      excused,
-      unexcused,
+      absent,
       remainingSessions: wallets[classId]?.[id] ?? 0,
     };
   });

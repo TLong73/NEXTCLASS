@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { toBlob, toPng } from "html-to-image";
 
-const CARD_IMAGE_OPTIONS = {
+const BASE_IMAGE_OPTIONS = {
   pixelRatio: 2,
   cacheBust: true,
   backgroundColor: "#ffffff",
@@ -22,11 +22,43 @@ function saveBlob(blob: Blob, fileName: string) {
   URL.revokeObjectURL(url);
 }
 
-function pngBlob(node: HTMLElement): Promise<Blob> {
-  return toBlob(node, CARD_IMAGE_OPTIONS).then((blob) => {
-    if (!blob) throw new Error("empty blob");
-    return blob.type === "image/png" ? blob : new Blob([blob], { type: "image/png" });
-  });
+async function waitForAssets(node: HTMLElement) {
+  if (document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+  const images = Array.from(node.querySelectorAll("img"));
+  await Promise.all(
+    images.map((img) => {
+      if (img.complete) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        img.addEventListener("load", () => resolve(), { once: true });
+        img.addEventListener("error", () => resolve(), { once: true });
+      });
+    }),
+  );
+}
+
+function buildImageOptions(node: HTMLElement) {
+  const width = node.offsetWidth || 400;
+  const height = Math.max(node.offsetHeight, node.scrollHeight) || 500;
+  return {
+    ...BASE_IMAGE_OPTIONS,
+    width,
+    height,
+    style: {
+      transform: "none",
+      transformOrigin: "top left",
+      width: `${width}px`,
+      height: `${height}px`,
+    },
+  };
+}
+
+async function pngBlob(node: HTMLElement): Promise<Blob> {
+  await waitForAssets(node);
+  const blob = await toBlob(node, buildImageOptions(node));
+  if (!blob) throw new Error("empty blob");
+  return blob.type === "image/png" ? blob : new Blob([blob], { type: "image/png" });
 }
 
 export function useCopyCardImage() {
@@ -107,11 +139,14 @@ export function useCopyCardImage() {
     setPhase("busy");
     setToast("");
     try {
-      const dataUrl = await toPng(node, CARD_IMAGE_OPTIONS);
+      await waitForAssets(node);
+      const dataUrl = await toPng(node, buildImageOptions(node));
       const link = document.createElement("a");
       link.href = dataUrl;
       link.download = fileName;
+      document.body.appendChild(link);
       link.click();
+      link.remove();
       notify("idle", "Đã tải ảnh PNG về máy.");
     } catch {
       fail("Không tải được ảnh. Hãy thử lại.");

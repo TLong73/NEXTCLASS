@@ -51,8 +51,7 @@ CREATE TABLE IF NOT EXISTS students (
   full_name TEXT NOT NULL,
   parent_phone TEXT,
   attended INT DEFAULT 0,
-  excused INT DEFAULT 0,
-  unexcused INT DEFAULT 0,
+  absent INT DEFAULT 0,
   remaining_sessions INT DEFAULT 0,
   created_at TIMESTAMPTZ DEFAULT now()
 );
@@ -63,7 +62,7 @@ CREATE TABLE IF NOT EXISTS attendance_records (
   class_id TEXT NOT NULL,
   student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
   session_date DATE NOT NULL DEFAULT CURRENT_DATE,
-  status TEXT CHECK (status IN ('present', 'excused', 'unexcused', 'makeup')) NOT NULL,
+  status TEXT CHECK (status IN ('present', 'absent')) NOT NULL,
   created_at TIMESTAMPTZ DEFAULT now(),
   UNIQUE (student_id, session_date)
 );
@@ -118,3 +117,74 @@ CREATE TABLE IF NOT EXISTS payment_records (
   created_at TIMESTAMPTZ DEFAULT now(),
   UNIQUE (class_id, student_id, billing_period)
 );
+
+-- Chủ tài khoản. Đồng bộ chỉ ghi khi auth.uid() khớp owner_id.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS owner_id UUID;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS owner_id UUID;
+ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS owner_id UUID;
+ALTER TABLE exam_results ADD COLUMN IF NOT EXISTS owner_id UUID;
+ALTER TABLE payment_records ADD COLUMN IF NOT EXISTS owner_id UUID;
+
+ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE students ENABLE ROW LEVEL SECURITY;
+ALTER TABLE attendance_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exam_results ENABLE ROW LEVEL SECURITY;
+ALTER TABLE payment_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE classes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE class_enrollments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE submissions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS tenants_owner ON tenants;
+CREATE POLICY tenants_owner ON tenants
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = owner_id)
+  WITH CHECK ((select auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS students_owner ON students;
+CREATE POLICY students_owner ON students
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = owner_id)
+  WITH CHECK ((select auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS attendance_owner ON attendance_records;
+CREATE POLICY attendance_owner ON attendance_records
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = owner_id)
+  WITH CHECK ((select auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS exam_results_owner ON exam_results;
+CREATE POLICY exam_results_owner ON exam_results
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = owner_id)
+  WITH CHECK ((select auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS payments_owner ON payment_records;
+CREATE POLICY payments_owner ON payment_records
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = owner_id)
+  WITH CHECK ((select auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS classes_owner ON classes;
+CREATE POLICY classes_owner ON classes
+  FOR ALL TO authenticated
+  USING (tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid())))
+  WITH CHECK (tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid())));
+
+DROP POLICY IF EXISTS enrollments_owner ON class_enrollments;
+CREATE POLICY enrollments_owner ON class_enrollments
+  FOR ALL TO authenticated
+  USING (class_id IN (SELECT id FROM classes WHERE tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid()))))
+  WITH CHECK (class_id IN (SELECT id FROM classes WHERE tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid()))));
+
+DROP POLICY IF EXISTS assignments_owner ON assignments;
+CREATE POLICY assignments_owner ON assignments
+  FOR ALL TO authenticated
+  USING (tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid())))
+  WITH CHECK (tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid())));
+
+DROP POLICY IF EXISTS submissions_owner ON submissions;
+CREATE POLICY submissions_owner ON submissions
+  FOR ALL TO authenticated
+  USING (assignment_id IN (SELECT id FROM assignments WHERE tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid()))))
+  WITH CHECK (assignment_id IN (SELECT id FROM assignments WHERE tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid()))));

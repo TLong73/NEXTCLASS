@@ -76,7 +76,11 @@ export function StudentPickList({
             return (
               <li key={row.id} className="border-b border-[#E2E8F0] last:border-0" style={{ backgroundColor: active ? "#EFF6FF" : "#FFFFFF" }}>
                 <div className="flex items-start gap-2 px-3 py-2">
-                  <button type="button" onClick={() => onSelect(row.id)} className="min-w-0 flex-1 text-left">
+                  <button
+                    type="button"
+                    onClick={() => onSelect(row.id)}
+                    className="min-w-0 flex-1 cursor-pointer text-left"
+                  >
                     <span className="block truncate text-sm font-semibold">{row.name}</span>
                     <span className="block truncate text-[11px] text-[#64748B]">
                       {row.phone ? `${row.phone} · ` : ""}
@@ -87,7 +91,7 @@ export function StudentPickList({
                     <button
                       type="button"
                       onClick={() => onHistory(row.id)}
-                      className="shrink-0 rounded-md border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#475569]"
+                      className="shrink-0 cursor-pointer rounded-md border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#475569] hover:border-[#2563EB] hover:text-[#2563EB]"
                     >
                       Lịch sử
                     </button>

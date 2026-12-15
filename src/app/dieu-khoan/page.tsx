@@ -53,7 +53,7 @@ export default function TermsPage() {
             <li>
               <strong>NextClass Plus:</strong> 3.500.000đ/năm đầu; gia hạn từ năm thứ 2 là
               1.500.000đ/năm. Không giới hạn số lớp và học sinh. Bao gồm xếp thời khóa biểu, điểm
-              danh, tính buổi nghỉ phép – học bù, tạo phiếu học phí VietQR gửi Zalo và theo dõi công
+              danh Có mặt hoặc Nghỉ, tạo phiếu học phí VietQR gửi Zalo và theo dõi công
               nợ từng kỳ.
             </li>
             <li>

@@ -25,13 +25,11 @@ Tổng luôn tối đa **10,00**.
 - **Phần III — 3,0đ:** Trả lời ngắn. Cắt khoảng trắng, nhận cả dấu phẩy và dấu chấm thập phân.
 
 ### Điểm danh và học phí buổi
-- **Có mặt (`present`):** Tính 1 buổi.
-- **Nghỉ có phép (`excused`):** Không thu tiền. Được học bù.
-- **Học bù (`makeup`):** Bù đúng 1 buổi nghỉ có phép. Không thu thêm.
-- **Nghỉ không phép (`unexcused`):** Vẫn tính tiền.
-- Thu cuối tháng (`postpaid`, mặc định): `(có mặt + nghỉ không phép) × đơn giá`. Học bù không cộng thêm buổi tính phí.
-- Thu đầu tháng (`prepaid_monthly`): buổi dự kiến của tháng mới × đơn giá, trừ buổi nghỉ có phép tháng trước chưa học bù.
-- Ví gói buổi (`session_package`): `package_size` mặc định 8. Có mặt hoặc nghỉ không phép trừ 1 buổi trong `remaining_sessions`. Nghỉ có phép giữ nguyên. Học bù không trừ thêm. Thiệp nạp gói = `package_size × đơn giá`.
+- **Có mặt (`present`):** Tính 1 buổi, tính học phí.
+- **Nghỉ (`absent`):** Không tính học phí. Dữ liệu cũ `excused` và `unexcused` đọc thành Nghỉ, `makeup` đọc thành Có mặt.
+- Thu cuối tháng (`postpaid`, mặc định): chỉ buổi Có mặt × đơn giá.
+- Thu đầu tháng (`prepaid_monthly`): buổi dự kiến của tháng mới × đơn giá, trừ số buổi Nghỉ của tháng trước.
+- Ví gói buổi (`session_package`): `package_size` mặc định 8. Chỉ Có mặt trừ 1 buổi trong `remaining_sessions`. Nghỉ giữ nguyên. Thiệp nạp gói = `package_size × đơn giá`.
 - Số tiền trên thiệp là số gửi vào `/api/vietqr`.
 
 ### Ảnh gửi Zalo

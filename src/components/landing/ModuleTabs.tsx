@@ -14,7 +14,7 @@ const GRADE_POINTS = [
 const CLASSROOM_POINTS = [
   "Quản lý ca học theo từng lớp.",
   "Điểm danh 1 chạm ngay trên điện thoại.",
-  "Theo dõi nghỉ có phép và học bù, tự cộng trừ buổi.",
+  "Điểm danh Có mặt hoặc Nghỉ. Buổi nghỉ không tính học phí.",
   "Xuất thiệp học phí VietQR đúng số tiền từng học sinh.",
 ];
 

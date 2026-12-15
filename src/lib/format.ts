@@ -57,6 +57,7 @@ export function vietQrUrl(amount: number, transferNote: string, bankBin: string,
     accountNo: accountNo.trim(),
     amount: String(Math.max(0, Math.round(amount))),
     addInfo,
+    template: "qr_only",
   });
   return `/api/vietqr?${params.toString()}`;
 }

@@ -16,11 +16,15 @@ export async function GET(request: NextRequest) {
   const amount = request.nextUrl.searchParams.get("amount") ?? "0";
   const addInfo = (request.nextUrl.searchParams.get("addInfo") ?? "").slice(0, 50);
 
-  if (!/^[A-Z0-9]{2,15}$/.test(bankId) || !/^[0-9]{6,19}$/.test(accountNo) || !/^\d{1,12}$/.test(amount)) {
+  const validBank = /^[A-Z0-9]{2,15}$/.test(bankId);
+  const validAccount = /^[0-9]{6,19}$/.test(accountNo);
+  const validAmount = /^\d{1,12}$/.test(amount);
+
+  if (!validBank || !validAccount || !validAmount) {
     return Response.json({ error: "Tham số VietQR không hợp lệ" }, { status: 400, headers: CORS_HEADERS });
   }
 
-  const upstream = new URL(`https://img.vietqr.io/image/${bankId}-${accountNo}-compact2.png`);
+  const upstream = new URL(`https://img.vietqr.io/image/${bankId}-${accountNo}-qr_only.png`);
   upstream.searchParams.set("amount", amount);
   upstream.searchParams.set("addInfo", addInfo);
 

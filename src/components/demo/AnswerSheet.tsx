@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import { ArrowLeft, CheckCircle2, Send } from "lucide-react";
 import type { Choice, Exam, GradeResult, SheetAnswers } from "@/lib/grading";
 import { gradeSheet } from "@/lib/grading";
 import { exam as defaultExam } from "@/data/mockDemoData";
-import { accentInk, formatScore } from "@/lib/format";
+import { formatScore } from "@/lib/format";
 
 const choices: Choice[] = ["A", "B", "C", "D"];
 const statementLabels = ["a", "b", "c", "d"] as const;
@@ -18,17 +19,19 @@ function emptySheet(paper: Exam): SheetAnswers {
 }
 
 export function AnswerSheet({
-  accent,
   paper = defaultExam,
+  students = [],
+  reveal = false,
   onClose,
   onSubmit,
 }: {
-  accent: string;
   paper?: Exam;
+  students?: { id: string; name: string }[];
+  reveal?: boolean;
   onClose: () => void;
   onSubmit: (name: string, grade: GradeResult, sheet: SheetAnswers) => void;
 }) {
-  const [name, setName] = useState("Học sinh làm thử");
+  const [name, setName] = useState(students.length > 0 ? "" : "Học sinh làm thử");
   const [sheet, setSheet] = useState<SheetAnswers>(() => emptySheet(paper));
   const [result, setResult] = useState<GradeResult | null>(null);
 
@@ -41,11 +44,20 @@ export function AnswerSheet({
   if (result) {
     return (
       <section className="space-y-3">
-        <button type="button" onClick={onClose} className="text-sm font-semibold" style={{ color: accent }}>
+        <button
+          type="button"
+          onClick={onClose}
+          style={{ cursor: "pointer" }}
+          className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-[#2563EB]"
+        >
+          <ArrowLeft className="h-4 w-4" />
           Về bảng điểm giáo viên
         </button>
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
-          <p className="text-sm text-[#64748B]">Kết quả phiếu của {name.trim() || "Học sinh làm thử"}</p>
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
+          <p className="inline-flex items-center gap-1.5 text-sm text-[#64748B]">
+            <CheckCircle2 className="h-4 w-4 text-[#15803D]" />
+            Kết quả phiếu của {name.trim() || "Học sinh làm thử"}
+          </p>
           <p className="font-heading text-4xl font-extrabold tracking-tight">{formatScore(result.total)}</p>
           <p className="mt-1 text-sm text-[#64748B]">
             Phần I {formatScore(result.part1)} · Phần II {formatScore(result.part2)} · Phần III {formatScore(result.part3)} / 10,00
@@ -53,7 +65,7 @@ export function AnswerSheet({
         </div>
         <ul className="space-y-2">
           {result.questions.map((question) => (
-            <li key={question.id} className="rounded-xl border border-[#E2E8F0] bg-white p-3">
+            <li key={question.id} className="rounded-2xl border border-[#E2E8F0] bg-white p-3">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm font-semibold">
                   Câu {question.id} · Phần {question.section}
@@ -62,7 +74,7 @@ export function AnswerSheet({
                   {question.correct ? "Đúng" : "Sai"} · {formatScore(question.score)}/{formatScore(question.max)}
                 </span>
               </div>
-              <p className="mt-2 text-sm leading-5 text-[#334155]">{question.solution}</p>
+              {reveal ? <p className="mt-2 text-sm leading-5 text-[#334155]">{question.solution}</p> : null}
             </li>
           ))}
         </ul>
@@ -72,28 +84,50 @@ export function AnswerSheet({
 
   return (
     <section className="space-y-4">
-      <button type="button" onClick={onClose} className="text-sm font-semibold" style={{ color: accent }}>
+      <button
+        type="button"
+        onClick={onClose}
+        style={{ cursor: "pointer" }}
+        className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-[#2563EB]"
+      >
+        <ArrowLeft className="h-4 w-4" />
         Quay lại chế độ giáo viên
       </button>
       <div>
         <h2 className="font-heading text-lg font-bold">Phiếu trả lời điện tử</h2>
-        <p className="mt-1 text-sm text-[#64748B]">
-          Đề PDF vẫn nằm trên nhóm Zalo. Phiếu này chỉ để nhập đáp án. Câu bỏ trống được tính là sai.
-        </p>
       </div>
-      <label className="block text-sm font-medium">
-        Tên hiển thị trên bảng điểm
-        <input
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-3 text-base outline-none"
-        />
-      </label>
+      {students.length > 0 ? (
+        <label className="block text-sm font-medium">
+          Chọn tên của em
+          <select
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            style={{ cursor: "pointer" }}
+            className="mt-1 w-full cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-3 py-3 text-base outline-none"
+          >
+            <option value="">Chọn tên trong lớp</option>
+            {students.map((student) => (
+              <option key={student.id} value={student.name}>
+                {student.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <label className="block text-sm font-medium">
+          Tên hiển thị trên bảng điểm
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-3 text-base outline-none"
+          />
+        </label>
+      )}
 
       <fieldset className="space-y-2">
         <legend className="font-heading text-base font-bold">Phần I · {paper.part1.length} câu · tối đa 3,00 điểm</legend>
         {paper.part1.map((question, index) => (
-          <div key={question.id} className="rounded-xl border border-[#E2E8F0] bg-white p-3">
+          <div key={question.id} className="rounded-2xl border border-[#E2E8F0] bg-white p-3">
             <p className="text-sm font-semibold">Câu {question.id}</p>
             <div className="mt-2 grid grid-cols-4 gap-2">
               {choices.map((choice) => {
@@ -103,6 +137,7 @@ export function AnswerSheet({
                     key={choice}
                     type="button"
                     aria-pressed={selected}
+                    style={{ cursor: "pointer" }}
                     onClick={() =>
                       setSheet((current) => {
                         const part1 = [...current.part1];
@@ -110,12 +145,11 @@ export function AnswerSheet({
                         return { ...current, part1 };
                       })
                     }
-                    className="rounded-lg border py-3 text-sm font-bold"
-                    style={
+                    className={`cursor-pointer rounded-xl border py-3 text-sm font-bold ${
                       selected
-                        ? { backgroundColor: accent, borderColor: accent, color: accentInk(accent) }
-                        : { borderColor: "#E2E8F0", backgroundColor: "#FFFFFF" }
-                    }
+                        ? "border-[#2563EB] bg-[#2563EB] text-white"
+                        : "border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F8FAFC]"
+                    }`}
                   >
                     {choice}
                   </button>
@@ -129,7 +163,7 @@ export function AnswerSheet({
       <fieldset className="space-y-2">
         <legend className="font-heading text-base font-bold">Phần II · {paper.part2.length} câu Đúng/Sai · 1 ý 0,10 · 2 ý 0,25 · 3 ý 0,50 · 4 ý 1,00</legend>
         {paper.part2.map((question, questionIndex) => (
-          <div key={question.id} className="rounded-xl border border-[#E2E8F0] bg-white p-3">
+          <div key={question.id} className="rounded-2xl border border-[#E2E8F0] bg-white p-3">
             <p className="text-sm font-semibold">Câu {question.id}</p>
             <div className="mt-2 space-y-2">
               {statementLabels.map((label, statementIndex) => (
@@ -143,6 +177,7 @@ export function AnswerSheet({
                           key={String(value)}
                           type="button"
                           aria-pressed={selected}
+                          style={{ cursor: "pointer" }}
                           onClick={() =>
                             setSheet((current) => {
                               const part2 = current.part2.map((row) => [...row]);
@@ -150,12 +185,11 @@ export function AnswerSheet({
                               return { ...current, part2 };
                             })
                           }
-                          className="w-16 rounded-lg border py-2 text-sm font-semibold"
-                          style={
+                          className={`w-16 cursor-pointer rounded-xl border py-2 text-sm font-semibold ${
                             selected
-                              ? { backgroundColor: accent, borderColor: accent, color: accentInk(accent) }
-                              : { borderColor: "#E2E8F0", backgroundColor: "#FFFFFF" }
-                          }
+                              ? "border-[#2563EB] bg-[#2563EB] text-white"
+                              : "border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F8FAFC]"
+                          }`}
                         >
                           {value ? "Đúng" : "Sai"}
                         </button>
@@ -172,7 +206,7 @@ export function AnswerSheet({
       <fieldset className="space-y-2">
         <legend className="font-heading text-base font-bold">Phần III · {paper.part3.length} câu trả lời ngắn · tối đa 3,00 điểm</legend>
         {paper.part3.map((question, index) => (
-          <label key={question.id} className="block rounded-xl border border-[#E2E8F0] bg-white p-3 text-sm font-semibold">
+          <label key={question.id} className="block rounded-2xl border border-[#E2E8F0] bg-white p-3 text-sm font-semibold">
             Câu {question.id}
             <input
               inputMode="decimal"
@@ -185,7 +219,7 @@ export function AnswerSheet({
                 })
               }
               placeholder="Nhập số"
-              className="mt-2 w-full rounded-lg border border-[#E2E8F0] px-3 py-3 text-base font-medium outline-none"
+              className="mt-2 w-full rounded-xl border border-[#E2E8F0] px-3 py-3 text-base font-medium outline-none"
             />
           </label>
         ))}
@@ -194,9 +228,10 @@ export function AnswerSheet({
       <button
         type="button"
         onClick={submit}
-        className="w-full rounded-lg py-3 text-sm font-semibold"
-        style={{ backgroundColor: accent, color: accentInk(accent) }}
+        style={{ cursor: "pointer" }}
+        className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#2563EB] py-3 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
       >
+        <Send className="h-4 w-4" />
         Nộp bài
       </button>
     </section>

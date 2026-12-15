@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { NextClassLogo } from "@/components/NextClassLogo";
@@ -12,20 +12,16 @@ const ROOM_KEY = "nextclass-workspace-v2";
 
 type Mode = "login" | "register";
 
-function slugify(input: string) {
-  return (
-    input
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .replace(/đ/g, "d")
-      .replace(/[^a-z0-9]/g, "")
-      .slice(0, 24) || "tengv"
+function saveSession(session: {
+  teacherName: string;
+  phone: string;
+  email: string;
+  method: "password" | "google";
+}) {
+  window.localStorage.setItem(
+    SESSION_KEY,
+    JSON.stringify({ ...session, signedInAt: new Date().toISOString() }),
   );
-}
-
-function saveSession(session: { teacherName: string; phone: string; email: string; method: "password" | "google" | "domain" }) {
-  window.localStorage.setItem(SESSION_KEY, JSON.stringify({ ...session, signedInAt: new Date().toISOString() }));
 }
 
 function attachTeacher(name: string) {
@@ -33,7 +29,7 @@ function attachTeacher(name: string) {
   if (!trimmed) return;
   const raw = window.localStorage.getItem(ROOM_KEY);
   const room = raw ? (JSON.parse(raw) as { profile?: { teacherName?: string; subject?: string } }) : {};
-  room.profile = { teacherName: trimmed, subject: room.profile?.subject || "Toán" };
+  room.profile = { ...(room.profile ?? {}), teacherName: trimmed, subject: room.profile?.subject || "Toán" };
   window.localStorage.setItem(ROOM_KEY, JSON.stringify(room));
 }
 
@@ -47,15 +43,11 @@ export function LoginForm() {
   const [teacherName, setTeacherName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [domain, setDomain] = useState("");
-  const [domainOpen, setDomainOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const slug = useMemo(() => slugify(teacherName), [teacherName]);
-  const domainSlug = useMemo(() => slugify(domain), [domain]);
 
   function switchMode(next: Mode) {
     router.replace(next === "register" ? "/login?mode=register" : "/login", { scroll: false });
@@ -63,18 +55,24 @@ export function LoginForm() {
     setNotice("");
   }
 
-  async function enterWorkspace(input: { teacherName: string; phone: string; email: string; method: "password" | "google" | "domain" }) {
+  async function enterWorkspace(input: {
+    teacherName: string;
+    phone: string;
+    email: string;
+    method: "password" | "google";
+  }) {
     saveSession(input);
     if (input.teacherName) attachTeacher(input.teacherName);
     const supabase = getSupabase();
     if (supabase && input.email.includes("@") && password.length >= 6 && input.method === "password") {
-      const auth = mode === "register"
-        ? supabase.auth.signUp({
-            email: input.email,
-            password,
-            options: { data: { name: input.teacherName, phone: input.phone } },
-          })
-        : supabase.auth.signInWithPassword({ email: input.email, password });
+      const auth =
+        mode === "register"
+          ? supabase.auth.signUp({
+              email: input.email,
+              password,
+              options: { data: { name: input.teacherName, phone: input.phone } },
+            })
+          : supabase.auth.signInWithPassword({ email: input.email, password });
       await auth.catch(() => undefined);
     }
     const gv = input.teacherName.trim();
@@ -90,7 +88,12 @@ export function LoginForm() {
     setBusy(true);
     setError("");
     const emailValue = identity.includes("@") ? identity.trim() : "";
-    await enterWorkspace({ teacherName: "", phone: emailValue ? "" : identity.trim(), email: emailValue, method: "password" });
+    await enterWorkspace({
+      teacherName: "",
+      phone: emailValue ? "" : identity.trim(),
+      email: emailValue,
+      method: "password",
+    });
   }
 
   async function onRegister(event: FormEvent) {
@@ -101,7 +104,12 @@ export function LoginForm() {
     }
     setBusy(true);
     setError("");
-    await enterWorkspace({ teacherName: teacherName.trim(), phone: phone.trim(), email: email.trim(), method: "password" });
+    await enterWorkspace({
+      teacherName: teacherName.trim(),
+      phone: phone.trim(),
+      email: email.trim(),
+      method: "password",
+    });
   }
 
   async function onGoogle() {
@@ -112,23 +120,18 @@ export function LoginForm() {
     if (name) attachTeacher(name);
     const supabase = getSupabase();
     if (supabase) {
-      const { data } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: { redirectTo: `${window.location.origin}/demo` },
-      }).catch(() => ({ data: { url: null } }));
+      const { data } = await supabase.auth
+        .signInWithOAuth({
+          provider: "google",
+          options: { redirectTo: `${window.location.origin}/demo` },
+        })
+        .catch(() => ({ data: { url: null } }));
       if (data?.url) {
         window.location.assign(data.url);
         return;
       }
     }
     router.push(name ? `/demo?gv=${encodeURIComponent(name).replace(/%20/g, "+")}` : "/demo");
-  }
-
-  function onDomain(event: FormEvent) {
-    event.preventDefault();
-    const teacher = domain.trim() || "Thầy Hùng";
-    saveSession({ teacherName: teacher, phone: "", email: "", method: "domain" });
-    router.push(`/demo?gv=${encodeURIComponent(teacher).replace(/%20/g, "+")}`);
   }
 
   function onReset() {
@@ -142,23 +145,52 @@ export function LoginForm() {
   }
 
   return (
-    <main className="flex min-h-screen flex-col items-center bg-slate-50 px-4 py-8">
-      <div className="flex w-full max-w-md flex-col">
-        <Link href="/" aria-label="Về trang NextClass">
-          <NextClassLogo variant="brand" size="md" />
-        </Link>
-        <Link href="/" className="mt-3 text-sm text-slate-500 hover:text-slate-900">
-          ← Quay lại trang chủ
-        </Link>
+    <main className="relative isolate flex min-h-screen flex-col items-center justify-center overflow-hidden bg-gradient-to-b from-[#F8FAFC] via-[#F1F6FF]/85 to-white px-4 py-8 sm:py-12">
+      {/* Nền đồ họa đồng bộ Landing Page: lưới chấm + quầng sáng 2 tông màu */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(#CBD5E1_1px,transparent_1px)] [background-size:22px_22px] opacity-60"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-16 left-[12%] -z-10 h-80 w-80 rounded-full bg-[#06B6D4]/15 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute right-[10%] -bottom-20 -z-10 h-96 w-96 rounded-full bg-[#2563EB]/15 blur-3xl"
+      />
 
-        <div className="mt-6 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl shadow-slate-200/50 sm:p-8">
-          <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Đăng nhập hoặc đăng ký">
+      <div className="flex w-full max-w-[440px] flex-col">
+        {/* Thanh trên cùng: Logo + Nút quay lại trang chủ thẳng hàng */}
+        <div className="flex items-center justify-between gap-3">
+          <Link href="/" aria-label="Về trang NextClass" className="inline-flex items-center">
+            <NextClassLogo variant="brand" size="md" />
+          </Link>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-white/90 px-3 py-1.5 text-xs font-semibold text-slate-600 shadow-2xs backdrop-blur-xs transition hover:border-slate-300 hover:text-[#0F172A] sm:text-sm"
+          >
+            ← Trang chủ
+          </Link>
+        </div>
+
+        {/* Thẻ đăng nhập / đăng ký trung tâm */}
+        <div className="mt-5 w-full rounded-[28px] border border-slate-200/90 bg-white/95 p-6 shadow-[0_24px_60px_-24px_rgba(15,23,42,0.16)] backdrop-blur-xs sm:p-8">
+          <div
+            className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100/90 p-1 ring-1 ring-inset ring-slate-200/60"
+            role="tablist"
+            aria-label="Đăng nhập hoặc đăng ký"
+          >
             <button
               type="button"
               role="tab"
               aria-selected={mode === "login"}
               onClick={() => switchMode("login")}
-              className={`h-10 rounded-lg text-sm font-semibold ${mode === "login" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
+              className={`font-heading h-10 rounded-lg px-2 text-xs font-bold transition sm:text-sm ${
+                mode === "login"
+                  ? "bg-white text-[#0F172A] shadow-xs"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
             >
               Đăng nhập
             </button>
@@ -167,7 +199,11 @@ export function LoginForm() {
               role="tab"
               aria-selected={mode === "register"}
               onClick={() => switchMode("register")}
-              className={`h-10 rounded-lg text-sm font-semibold ${mode === "register" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
+              className={`font-heading h-10 rounded-lg px-2 text-xs font-bold transition sm:text-sm ${
+                mode === "register"
+                  ? "bg-white text-[#0F172A] shadow-xs"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
             >
               Đăng ký dùng thử 7 ngày
             </button>
@@ -178,170 +214,197 @@ export function LoginForm() {
               <button
                 type="button"
                 onClick={onGoogle}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white text-sm font-semibold text-slate-900 hover:bg-slate-50"
+                className="flex h-11 w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-[#0F172A] shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
               >
                 <GoogleIcon />
                 Tiếp tục với Google
               </button>
-              <div className="flex items-center gap-3 text-xs text-slate-400">
-                <span className="h-px flex-1 bg-slate-200" />
+
+              <div className="flex items-center gap-3 text-xs font-medium text-slate-400">
+                <span className="h-px flex-1 bg-slate-200/80" />
                 hoặc đăng nhập bằng tài khoản
-                <span className="h-px flex-1 bg-slate-200" />
+                <span className="h-px flex-1 bg-slate-200/80" />
               </div>
-              <label className="block text-sm font-medium text-slate-900">
+
+              <label className="block text-sm font-medium text-[#0F172A]">
                 Email hoặc Số điện thoại
                 <input
                   value={identity}
                   onChange={(event) => setIdentity(event.target.value)}
                   autoComplete="username"
-                  className="mt-1 h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2563EB]"
+                  placeholder="thayhung@gmail.com hoặc 0912..."
+                  className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-[#0F172A] outline-none transition placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-3 focus:ring-blue-500/10"
                 />
               </label>
-              <label className="block text-sm font-medium text-slate-900">
+
+              <label className="block text-sm font-medium text-[#0F172A]">
                 Mật khẩu
-                <span className="relative mt-1 block">
+                <span className="relative mt-1.5 block">
                   <input
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     autoComplete="current-password"
-                    className="h-11 w-full rounded-lg border border-slate-200 px-3 pr-16 text-sm outline-none focus:border-[#2563EB]"
+                    className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 pr-11 text-sm text-[#0F172A] outline-none transition focus:border-[#2563EB] focus:ring-3 focus:ring-blue-500/10"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((current) => !current)}
-                    className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1 text-xs font-semibold text-slate-500"
+                    className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center text-slate-400 transition hover:text-slate-700"
                     aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </span>
               </label>
+
               <div className="text-right">
-                <button type="button" onClick={() => setResetOpen((current) => !current)} className="text-sm font-semibold text-[#2563EB]">
+                <button
+                  type="button"
+                  onClick={() => setResetOpen((current) => !current)}
+                  className="text-xs font-semibold text-[#2563EB] transition hover:text-[#1D4ED8] sm:text-sm"
+                >
                   Quên mật khẩu?
                 </button>
               </div>
+
               {resetOpen ? (
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <label className="block text-xs font-medium text-slate-700">
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5">
+                  <label className="block text-xs font-semibold text-slate-700">
                     Email nhận lại mật khẩu
                     <input
                       type="email"
                       value={resetEmail}
                       onChange={(event) => setResetEmail(event.target.value)}
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2563EB]"
+                      placeholder="Nhập email đã đăng ký"
+                      className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none transition focus:border-[#2563EB] focus:ring-3 focus:ring-blue-500/10"
                     />
                   </label>
-                  <button type="button" onClick={onReset} className="mt-2 h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white">
+                  <button
+                    type="button"
+                    onClick={onReset}
+                    className="mt-2.5 h-9 rounded-xl bg-[#0F172A] px-3.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+                  >
                     Gửi hướng dẫn
                   </button>
                 </div>
               ) : null}
-              {error ? <p className="text-sm text-red-700">{error}</p> : null}
-              {notice ? <p className="text-sm text-emerald-700">{notice}</p> : null}
-              <button type="submit" disabled={busy} className="h-11 w-full rounded-lg bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-60">
+
+              {error ? (
+                <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 sm:text-sm">
+                  {error}
+                </p>
+              ) : null}
+              {notice ? (
+                <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 sm:text-sm">
+                  {notice}
+                </p>
+              ) : null}
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="font-heading h-11 w-full rounded-xl bg-[#2563EB] text-sm font-bold text-white shadow-[0_12px_24px_-10px_rgba(37,99,235,0.65)] transition hover:bg-[#1D4ED8] disabled:opacity-60"
+              >
                 Đăng nhập vào lớp học →
               </button>
+
+              <p className="border-t border-slate-100 pt-4 text-center text-xs leading-5 text-slate-500">
+            
+              </p>
             </form>
           ) : (
             <form onSubmit={onRegister} className="mt-6 space-y-4">
-              <p className="inline-flex rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
-                Miễn phí 7 ngày trên lớp thật • Không cần thẻ tín dụng
-              </p>
-              <label className="block text-sm font-medium text-slate-900">
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/80 px-3.5 py-2 text-xs font-semibold text-emerald-800">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                <span>Miễn phí dùng thử 7 ngày</span>
+              </div>
+
+              <label className="block text-sm font-medium text-[#0F172A]">
                 Tên thầy/cô hoặc cơ sở
                 <input
                   value={teacherName}
                   onChange={(event) => setTeacherName(event.target.value)}
                   placeholder="Thầy Hùng"
-                  className="mt-1 h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2563EB]"
+                  className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-[#0F172A] outline-none transition placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-3 focus:ring-blue-500/10"
                 />
               </label>
-              <p className="text-sm text-slate-600">
-                Tên miền lớp của bạn: <span className="font-semibold text-[#2563EB]">{slug}.nextclass.vn</span>
-              </p>
-              <label className="block text-sm font-medium text-slate-900">
+
+              <label className="block text-sm font-medium text-[#0F172A]">
                 Số điện thoại (Zalo)
                 <input
                   value={phone}
                   onChange={(event) => setPhone(event.target.value)}
                   inputMode="tel"
                   placeholder="0912 345 678"
-                  className="mt-1 h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2563EB]"
+                  className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-[#0F172A] outline-none transition placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-3 focus:ring-blue-500/10"
                 />
               </label>
-              <label className="block text-sm font-medium text-slate-900">
+
+              <label className="block text-sm font-medium text-[#0F172A]">
                 Email
                 <input
                   type="email"
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                   autoComplete="email"
-                  className="mt-1 h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2563EB]"
+                  placeholder="thayhung@gmail.com"
+                  className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-[#0F172A] outline-none transition placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-3 focus:ring-blue-500/10"
                 />
               </label>
-              <label className="block text-sm font-medium text-slate-900">
+
+              <label className="block text-sm font-medium text-[#0F172A]">
                 Mật khẩu
-                <span className="relative mt-1 block">
+                <span className="relative mt-1.5 block">
                   <input
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     autoComplete="new-password"
-                    className="h-11 w-full rounded-lg border border-slate-200 px-3 pr-16 text-sm outline-none focus:border-[#2563EB]"
+                    placeholder="Tối thiểu 6 ký tự"
+                    className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 pr-11 text-sm text-[#0F172A] outline-none transition placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-3 focus:ring-blue-500/10"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((current) => !current)}
-                    className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center text-slate-500"
+                    className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center text-slate-400 transition hover:text-slate-700"
                     aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </span>
               </label>
+
+              {error ? (
+                <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 sm:text-sm">
+                  {error}
+                </p>
+              ) : null}
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="font-heading h-11 w-full rounded-xl bg-[#2563EB] text-sm font-bold text-white shadow-[0_12px_24px_-10px_rgba(37,99,235,0.65)] transition hover:bg-[#1D4ED8] disabled:opacity-60"
+              >
+                Tạo lớp dùng thử 7 ngày miễn phí →
+              </button>
+
+              <div className="flex items-center gap-3 text-xs font-medium text-slate-400">
+                <span className="h-px flex-1 bg-slate-200/80" />
+                hoặc
+                <span className="h-px flex-1 bg-slate-200/80" />
+              </div>
+
               <button
                 type="button"
                 onClick={onGoogle}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 text-sm font-semibold text-slate-900 hover:bg-slate-50"
+                className="flex h-11 w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-[#0F172A] shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
               >
                 <GoogleIcon />
                 Đăng ký nhanh bằng Google
               </button>
-              {error ? <p className="text-sm text-red-700">{error}</p> : null}
-              <button type="submit" disabled={busy} className="h-11 w-full rounded-lg bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-60">
-                Tạo lớp dùng thử 7 ngày miễn phí →
-              </button>
             </form>
           )}
-
-          {mode === "login" ? (
-            <div className="mt-6 border-t border-slate-100 pt-4">
-              <button type="button" onClick={() => setDomainOpen((current) => !current)} className="text-left text-xs leading-5 text-slate-500">
-                Học sinh làm bài hoặc truy cập theo tên miền riêng? <span className="font-semibold text-[#2563EB]">Vào bằng tên miền lớp →</span>
-              </button>
-              {domainOpen ? (
-                <form onSubmit={onDomain} className="mt-3">
-                  <label className="block text-xs font-medium text-slate-700">
-                    Tên miền phụ
-                    <input
-                      value={domain}
-                      onChange={(event) => setDomain(event.target.value)}
-                      placeholder="thayhung"
-                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2563EB]"
-                    />
-                  </label>
-                  <p className="mt-2 text-xs text-slate-500">
-                    Vào lớp tại <span className="font-semibold text-[#2563EB]">{domainSlug}.nextclass.vn</span>
-                  </p>
-                  <button type="submit" className="mt-2 h-10 w-full rounded-lg border border-slate-200 text-sm font-semibold">
-                    Vào lớp
-                  </button>
-                </form>
-              ) : null}
-            </div>
-          ) : null}
         </div>
       </div>
     </main>
@@ -351,10 +414,22 @@ export function LoginForm() {
 function GoogleIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
-      <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z" />
-      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 12 24 12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 16.3 4 9.6 8.3 6.3 14.7z" />
-      <path fill="#4CAF50" d="M24 44c5.2 0 10-2 13.6-5.2l-6.3-5.3C29.2 35.1 26.7 36 24 36c-5.3 0-9.7-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
-      <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-1.1 3.2-3.5 5.7-6.6 7.1l6.3 5.3C37.4 38.4 44 33 44 24c0-1.2-.1-2.3-.4-3.5z" />
+      <path
+        fill="#FFC107"
+        d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"
+      />
+      <path
+        fill="#FF3D00"
+        d="M6.3 14.7l6.6 4.8C14.7 16 19 12 24 12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 16.3 4 9.6 8.3 6.3 14.7z"
+      />
+      <path
+        fill="#4CAF50"
+        d="M24 44c5.2 0 10-2 13.6-5.2l-6.3-5.3C29.2 35.1 26.7 36 24 36c-5.3 0-9.7-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"
+      />
+      <path
+        fill="#1976D2"
+        d="M43.6 20.5H42V20H24v8h11.3c-1.1 3.2-3.5 5.7-6.6 7.1l6.3 5.3C37.4 38.4 44 33 44 24c0-1.2-.1-2.3-.4-3.5z"
+      />
     </svg>
   );
 }
