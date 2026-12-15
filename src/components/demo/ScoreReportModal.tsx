@@ -115,7 +115,7 @@ export interface ScoreReportModalProps {
   classNameLabel: string;
   shortClassName?: string;
   teacherName?: string;
-  exam: Exam;
+  exam: Exam & { date?: string };
   studentName: string;
   submission: ExamSubmission;
   rank: number | null;
@@ -226,8 +226,6 @@ export function ScoreReportModal({
     if (rawMaxTotal <= 0) return Math.min(10, Math.max(0, rawScoreTotal));
     return Math.round((rawScoreTotal / rawMaxTotal) * 10 * 100) / 100;
   }, [rawScoreTotal, rawMaxTotal]);
-
-  const hasNonTenRawScale = rawMaxTotal > 0 && Math.abs(rawMaxTotal - 10) > 0.01;
 
   const displayTeacher = useMemo(
     () => resolveTeacherShortLabel(teacherName || classNameLabel),
@@ -634,7 +632,6 @@ function resolveActiveRoomCode(
   }
 
   if (typeof document !== "undefined") {
-    // Đọc đúng nút chọn lớp đang mở trên thanh điều hướng (vd: "12A11")
     const allButtons = document.querySelectorAll("button");
     for (const btn of allButtons) {
       if (btn.closest("[role='dialog']") || btn.closest(".fixed")) continue;
