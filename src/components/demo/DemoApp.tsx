@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ArrowLeft, ChevronDown } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { readGoogleAccount } from "@/lib/account";
+import { MenuSelect } from "@/components/ui/MenuSelect";
 import { canUseGrade, localISODate, useClassRoom, type DemoTab } from "@/lib/classStore";
 import { detectHonorific } from "@/lib/honorific";
 import { DemoHeader } from "@/components/demo/DemoHeader";
@@ -29,11 +30,12 @@ const CLASS_TABS: { id: DemoTab; label: string }[] = [
   { id: "tuition", label: "Học phí" },
 ];
 
-export function DemoApp() {
+export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTab; openClass?: boolean }) {
   const searchParams = useSearchParams();
   const room = useClassRoom();
-  const [tab, setTab] = useState<DemoTab>("classroom");
+  const [tab, setTab] = useState<DemoTab>(initialTab ?? "classroom");
   const [activeClassId, setActiveClassId] = useState<string | null>(null);
+  const [gradeView, setGradeView] = useState<"archive" | "grading">("archive");
   const [helpOpen, setHelpOpen] = useState(false);
   const [guideKey, setGuideKey] = useState(0);
   const [focusDate, setFocusDate] = useState("");
@@ -45,34 +47,70 @@ export function DemoApp() {
   const subject = profile?.subject || "Toán";
   const selected = room.state.classes.find((item) => item.id === activeClassId) ?? null;
   const students = selected ? room.studentsFor(selected.id) : [];
+  const isGradingView = tab === "grade" && gradeView === "grading" && canUseGrade(room.state.profile);
+  const backLabel = isGradingView ? "Quay lại kho bài" : "Quay lại lịch tuần";
 
   useEffect(() => {
     if (!room.ready) return;
     let cancel = false;
-    void readGoogleAccount()
-      .then((account) => {
-        if (cancel || !account) return;
-        const current = room.state.profile;
-        if (current?.teacherName === account.name && current.email === account.email && current.avatarUrl === account.avatarUrl) return;
-        room.setProfile({
-          teacherName: account.name,
-          subject: current?.subject || "Toán",
-          honorific: current?.honorific ?? detectHonorific(account.name) ?? undefined,
-          email: account.email,
-          avatarUrl: account.avatarUrl,
-        });
-      })
-      .finally(() => {
-        if (!cancel) setAuthChecked(true);
-      });
+    void (async () => {
+      const response = await fetch("/api/account");
+      const remote = response.ok
+        ? ((await response.json()) as {
+            name?: string;
+            email?: string;
+            phone?: string;
+            subject?: string;
+            planTier?: "trial" | "plus" | "pro" | "plus_yearly" | "pro_yearly";
+            trialEndsAt?: string | null;
+            avatarUrl?: string;
+          })
+        : null;
+      const google = remote ? null : await readGoogleAccount();
+      if (cancel) return;
+      const current = room.state.profile;
+      const name = remote?.name || google?.name || "";
+      if (name) {
+        const trialStartedAt = remote?.trialEndsAt
+          ? new Date(new Date(remote.trialEndsAt).getTime() - 30 * 24 * 60 * 60 * 1000).toISOString()
+          : current?.trialStartedAt;
+        const same =
+          current?.teacherName === name &&
+          current.email === (remote?.email || google?.email) &&
+          current.subject === (remote?.subject || current.subject) &&
+          current.planTier === (remote?.planTier || current.planTier) &&
+          current.trialStartedAt === trialStartedAt;
+        if (!same) {
+          room.setProfile({
+            teacherName: name,
+            subject: remote?.subject || current?.subject || "Toán",
+            honorific: current?.honorific ?? detectHonorific(name) ?? undefined,
+            email: remote?.email || google?.email,
+            phone: remote?.phone,
+            planTier: remote?.planTier || current?.planTier,
+            trialStartedAt,
+            avatarUrl: remote?.avatarUrl || google?.avatarUrl,
+          });
+        }
+      }
+
+      setAuthChecked(true);
+    })();
     return () => {
       cancel = true;
     };
   }, [room.ready]);
 
   useEffect(() => {
+    if (!openClass || !room.ready || activeClassId) return;
+    const first = room.state.classes[0];
+    if (first) setActiveClassId(first.id);
+  }, [openClass, room.ready, room.state.classes, activeClassId]);
+
+  useEffect(() => {
     if (activeClassId && !room.state.classes.some((item) => item.id === activeClassId)) {
       setActiveClassId(null);
+      setGradeView("archive");
     }
   }, [room.state.classes, activeClassId]);
 
@@ -82,6 +120,7 @@ export function DemoApp() {
     if (typeof weekday === "number") setFocusDate(dateForWeekday(weekday));
     setActiveClassId(nextClassId);
     setTab("classroom");
+    setGradeView("archive");
   }
 
   function openTargetClass(nextTab: DemoTab) {
@@ -92,6 +131,16 @@ export function DemoApp() {
     }
     setActiveClassId(target.id);
     setTab(nextTab);
+    setGradeView("archive");
+  }
+
+  function handleBack() {
+    if (isGradingView) {
+      setGradeView("archive");
+      return;
+    }
+    setActiveClassId(null);
+    setGradeView("archive");
   }
 
   return (
@@ -102,7 +151,10 @@ export function DemoApp() {
         honorific={profile?.honorific ?? null}
         email={profile?.email}
         avatarUrl={profile?.avatarUrl}
-        onHome={() => setActiveClassId(null)}
+        onHome={() => {
+          setActiveClassId(null);
+          setGradeView("archive");
+        }}
         onHelp={() => setHelpOpen(true)}
         onProfile={room.setProfile}
       />
@@ -132,6 +184,7 @@ export function DemoApp() {
               onOpenClass={(classId) => {
                 setActiveClassId(classId);
                 setTab("tuition");
+                setGradeView("archive");
               }}
             />
           ) : null}
@@ -143,19 +196,30 @@ export function DemoApp() {
               <div className="flex min-w-0 items-center gap-2 py-2.5">
                 <button
                   type="button"
-                  onClick={() => setActiveClassId(null)}
-                  aria-label="Quay lại lịch tuần"
-                  title="Quay lại lịch tuần"
+                  onClick={handleBack}
+                  aria-label={backLabel}
+                  title={backLabel}
                   className="grid h-10 w-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-[#CBD5E1] bg-white text-[#334155] transition hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
                 >
                   <ArrowLeft className="h-4 w-4" />
                 </button>
                 <div className="min-w-0">
-                  <ClassSwitcher
-                    classes={room.state.classes}
-                    selectedId={selected.id}
-                    countFor={(id) => room.studentsFor(id).length}
-                    onChange={setActiveClassId}
+                  <MenuSelect
+                    ariaLabel="Lớp học"
+                    searchable
+                    searchPlaceholder="Tìm tên lớp"
+                    className="w-64 max-w-[70vw]"
+                    value={selected.id}
+                    onChange={(nextClassId) => {
+                      setActiveClassId(nextClassId);
+                      setGradeView("archive");
+                    }}
+                    options={room.state.classes.map((item) => ({
+                      value: item.id,
+                      label: item.name,
+                      hint: `${item.subject || subject} · ${room.studentsFor(item.id).length} học sinh`,
+                      search: `${item.name} ${item.subject}`,
+                    }))}
                   />
                 </div>
               </div>
@@ -172,7 +236,10 @@ export function DemoApp() {
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setTab(item.id)}
+                      onClick={() => {
+                        setTab(item.id);
+                        setGradeView("archive");
+                      }}
                       className={`inline-flex shrink-0 cursor-pointer items-center border-b-2 px-3.5 py-3.5 text-sm font-semibold transition ${
                         active
                           ? "border-[#2563EB] text-[#2563EB]"
@@ -214,6 +281,8 @@ export function DemoApp() {
                   students={students}
                   exams={room.state.exams.filter((item) => item.classId === selected.id)}
                   attempts={room.state.attempts.filter((item) => item.classId === selected.id)}
+                  viewMode={gradeView}
+                  onViewModeChange={setGradeView}
                   onSaveExam={room.saveExam}
                   onExamAccess={room.setExamAccess}
                   onAttempt={room.addAttempt}
@@ -263,6 +332,7 @@ export function DemoApp() {
             room.saveClass(next);
             setCreating(false);
             setActiveClassId(next.id);
+            setGradeView("archive");
           }}
         />
       ) : null}
@@ -295,80 +365,6 @@ export function DemoApp() {
           initialSubject={searchParams.get("mon")?.trim() || "Toán"}
           onStart={room.setProfile}
         />
-      ) : null}
-    </div>
-  );
-}
-
-function ClassSwitcher({
-  classes,
-  selectedId,
-  countFor,
-  onChange,
-}: {
-  classes: { id: string; name: string }[];
-  selectedId: string;
-  countFor: (id: string) => number;
-  onChange: (id: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const boxRef = useRef<HTMLDivElement>(null);
-  const selected = classes.find((item) => item.id === selectedId) ?? classes[0];
-  const needle = query.trim().toLowerCase();
-  const listed = classes.filter((item) => item.name.toLowerCase().includes(needle));
-
-  useEffect(() => {
-    if (!open) return;
-    function onPointer(event: MouseEvent) {
-      if (!boxRef.current?.contains(event.target as Node)) setOpen(false);
-    }
-    window.addEventListener("mousedown", onPointer);
-    return () => window.removeEventListener("mousedown", onPointer);
-  }, [open]);
-
-  return (
-    <div className="relative" ref={boxRef}>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
-        className="font-heading inline-flex h-10 max-w-full cursor-pointer items-center gap-2 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 text-sm font-extrabold text-[#0F172A] hover:border-[#2563EB]"
-      >
-        <span className="truncate">{selected?.name}</span>
-        <ChevronDown className="h-4 w-4 shrink-0 text-[#475569]" />
-      </button>
-      {open ? (
-        <div className="absolute z-30 mt-1 w-72 rounded-xl border border-[#E2E8F0] bg-white p-2 shadow-lg">
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Tìm tên lớp"
-            className="h-9 w-full rounded-lg border border-[#E2E8F0] px-3 text-sm"
-            autoFocus
-          />
-          <ul className="mt-2 max-h-64 overflow-y-auto">
-            {listed.length === 0 ? <li className="px-2 py-2 text-sm text-[#64748B]">Không thấy lớp này.</li> : null}
-            {listed.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChange(item.id);
-                    setOpen(false);
-                    setQuery("");
-                  }}
-                  className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-2 text-left text-sm ${
-                    item.id === selectedId ? "bg-[#EFF6FF] font-semibold text-[#2563EB]" : "hover:bg-[#F8FAFC]"
-                  }`}
-                >
-                  <span className="truncate">{item.name}</span>
-                  <span className="shrink-0 text-xs text-[#64748B]">{countFor(item.id)} em</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
       ) : null}
     </div>
   );

@@ -71,10 +71,10 @@ export function TrialRegisterModal({
           <form onSubmit={handleSubmit} className="mt-4 space-y-4">
             <div>
               <h3 className="text-lg font-bold text-[#0F172A]">
-                Dùng thử miễn phí 7 ngày trên lớp thật
+                Dùng thử miễn phí 30 ngày trên lớp thật
               </h3>
               <p className="text-sm text-[#64748B] mt-1">
-                Không cần thanh toán trước. Hết 7 ngày thấy hiệu quả mới ký hợp đồng năm học.
+                Không cần thanh toán trước. Hết 30 ngày thấy hiệu quả mới ký hợp đồng năm học.
               </p>
             </div>
 
@@ -126,7 +126,7 @@ export function TrialRegisterModal({
             </div>
 
             <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3">
-              <div className="text-xs text-[#64748B]">Địa chỉ web dùng thử 7 ngày của bạn:</div>
+              <div className="text-xs text-[#64748B]">Địa chỉ web dùng thử 30 ngày của bạn:</div>
               <div className="text-sm font-bold text-[#2563EB] mt-0.5">
                 https://{subdomain}.nextclass.vn
               </div>
@@ -169,7 +169,7 @@ export function TrialRegisterModal({
               type="submit"
               className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold text-sm py-3 transition"
             >
-              Kích hoạt dùng thử 7 ngày
+              Kích hoạt dùng thử 30 ngày
               <ArrowRight className="w-4 h-4" />
             </button>
 

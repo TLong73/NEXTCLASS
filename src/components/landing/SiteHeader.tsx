@@ -8,7 +8,7 @@ const NAV = [
   { href: "#tinh-nang", id: "tinh-nang", label: "Tính năng" },
   { href: "#huong-dan", id: "huong-dan", label: "Hướng dẫn" },
   { href: "#bang-gia", id: "bang-gia", label: "Bảng giá" },
-  { href: "#danh-gia", id: "danh-gia", label: "Đánh giá" },
+  /*{ href: "#danh-gia", id: "danh-gia", label: "Đánh giá" },*/
   { href: "#hoi-dap", id: "hoi-dap", label: "Hỏi đáp" },
 ] as const;
 
@@ -47,7 +47,7 @@ export function SiteHeader() {
             >
               Đăng ký ngay
             </Link>{" "}
-            để nhận 7 ngày dùng thử miễn phí trên lớp thật
+            để nhận 30 ngày dùng thử miễn phí trên lớp thật
           </span>
         </p>
       </div>

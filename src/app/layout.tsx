@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans, Be_Vietnam_Pro } from "next/font/google";
+import { TextInputGuard } from "@/components/TextInputGuard";
 import { ZaloFloatingButton } from "@/components/ZaloFloatingButton";
 import "./globals.css";
 
@@ -49,9 +50,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="vi" className={`${jakarta.variable} ${beVietnam.variable} scroll-smooth`} suppressHydrationWarning>
+    <html lang="vi" spellCheck={false} className={`${jakarta.variable} ${beVietnam.variable} scroll-smooth`} suppressHydrationWarning>
       <body className="bg-[#F8FAFC] text-[#0F172A] antialiased" suppressHydrationWarning>
         {children}
+        <TextInputGuard />
         <ZaloFloatingButton />
       </body>
     </html>

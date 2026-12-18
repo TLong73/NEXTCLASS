@@ -41,12 +41,19 @@ export function LoginForm() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [teacherName, setTeacherName] = useState("");
+  const [subject, setSubject] = useState("Toán");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [resetOpen, setResetOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState("");
   const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(
+    params.get("error") === "google"
+      ? "Chưa đăng nhập được bằng Google."
+      : params.get("error") === "tenant"
+        ? "Đã đăng nhập nhưng chưa tạo được hồ sơ lớp."
+        : "",
+  );
   const [busy, setBusy] = useState(false);
 
   function switchMode(next: Mode) {
@@ -55,92 +62,122 @@ export function LoginForm() {
     setNotice("");
   }
 
-  async function enterWorkspace(input: {
-    teacherName: string;
-    phone: string;
-    email: string;
-    method: "password" | "google";
-  }) {
-    saveSession(input);
-    if (input.teacherName) attachTeacher(input.teacherName);
-    const supabase = getSupabase();
-    if (supabase && input.email.includes("@") && password.length >= 6 && input.method === "password") {
-      const auth =
-        mode === "register"
-          ? supabase.auth.signUp({
-              email: input.email,
-              password,
-              options: { data: { name: input.teacherName, phone: input.phone } },
-            })
-          : supabase.auth.signInWithPassword({ email: input.email, password });
-      await auth.catch(() => undefined);
-    }
-    const gv = input.teacherName.trim();
-    router.push(gv ? `/demo?gv=${encodeURIComponent(gv).replace(/%20/g, "+")}` : "/demo");
+  function destination() {
+    const next = params.get("next");
+    if (next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/login")) return next;
+    return "/dashboard";
   }
 
   async function onLogin(event: FormEvent) {
     event.preventDefault();
-    if (!identity.trim() || !password) {
-      setError("Nhập email hoặc số điện thoại, và mật khẩu.");
+    const emailValue = identity.trim();
+    if (!emailValue.includes("@") || password.length < 6) {
+      setError("Nhập email và mật khẩu từ 6 ký tự.");
       return;
     }
     setBusy(true);
     setError("");
-    const emailValue = identity.includes("@") ? identity.trim() : "";
-    await enterWorkspace({
-      teacherName: "",
-      phone: emailValue ? "" : identity.trim(),
-      email: emailValue,
-      method: "password",
-    });
+    const supabase = getSupabase();
+    if (!supabase) {
+      setBusy(false);
+      setError("Chưa kết nối được máy chủ đăng nhập.");
+      return;
+    }
+    const { error: authError } = await supabase.auth.signInWithPassword({ email: emailValue, password });
+    setBusy(false);
+    if (authError) {
+      setError("Email hoặc mật khẩu chưa đúng.");
+      return;
+    }
+    saveSession({ teacherName: "", phone: "", email: emailValue, method: "password" });
+    router.push(destination());
+    router.refresh();
   }
 
   async function onRegister(event: FormEvent) {
     event.preventDefault();
-    if (!teacherName.trim() || phone.replace(/\D/g, "").length < 9 || !email.includes("@") || password.length < 6) {
-      setError("Điền tên, số Zalo, email và mật khẩu từ 6 ký tự.");
+    if (!teacherName.trim() || !subject.trim() || phone.replace(/\D/g, "").length < 9 || !email.includes("@") || password.length < 6) {
+      setError("Điền tên, môn dạy, số Zalo, email và mật khẩu từ 6 ký tự.");
       return;
     }
     setBusy(true);
     setError("");
-    await enterWorkspace({
-      teacherName: teacherName.trim(),
-      phone: phone.trim(),
-      email: email.trim(),
-      method: "password",
+    const response = await fetch("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: teacherName.trim(),
+        subject: subject.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        password,
+      }),
     });
+    const body = (await response.json().catch(() => ({}))) as { error?: string };
+    if (!response.ok) {
+      setBusy(false);
+      setError(body.error || "Chưa tạo được tài khoản.");
+      return;
+    }
+    const supabase = getSupabase();
+    const signed = await supabase?.auth.signInWithPassword({ email: email.trim(), password });
+    setBusy(false);
+    if (!supabase || signed?.error) {
+      setError("Đã tạo tài khoản nhưng chưa vào được lớp. Thử đăng nhập lại.");
+      return;
+    }
+    saveSession({ teacherName: teacherName.trim(), phone: phone.trim(), email: email.trim(), method: "password" });
+    attachTeacher(teacherName.trim());
+    router.push("/dashboard");
+    router.refresh();
   }
 
   async function onGoogle() {
     setBusy(true);
     setError("");
-    const name = mode === "register" ? teacherName.trim() : "";
-    saveSession({ teacherName: name, phone: phone.trim(), email: email.trim(), method: "google" });
-    if (name) attachTeacher(name);
-    const supabase = getSupabase();
-    if (supabase) {
-      const { data } = await supabase.auth
-        .signInWithOAuth({
-          provider: "google",
-          options: { redirectTo: `${window.location.origin}/demo` },
-        })
-        .catch(() => ({ data: { url: null } }));
-      if (data?.url) {
-        window.location.assign(data.url);
-        return;
-      }
+    if (mode === "register") {
+      const payload = JSON.stringify({
+        name: teacherName.trim(),
+        subject: subject.trim(),
+        phone: phone.trim(),
+      });
+      document.cookie = `nc_signup=${encodeURIComponent(payload)}; Path=/; Max-Age=600; SameSite=Lax`;
     }
-    router.push(name ? `/demo?gv=${encodeURIComponent(name).replace(/%20/g, "+")}` : "/demo");
+    const supabase = getSupabase();
+    if (!supabase) {
+      setBusy(false);
+      setError("Chưa kết nối được máy chủ đăng nhập.");
+      return;
+    }
+    const { error: authError } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: `${window.location.origin}/auth/callback` },
+    });
+    if (authError) {
+      setBusy(false);
+      setError("Chưa mở được đăng nhập Google.");
+    }
   }
 
-  function onReset() {
+  async function onReset() {
     if (!resetEmail.includes("@")) {
       setError("Nhập email để nhận lại mật khẩu.");
       return;
     }
     setError("");
-    setNotice("Đã ghi nhận. Mình nhắn lại mật khẩu trên Zalo.");
+    const supabase = getSupabase();
+    if (!supabase) {
+      setError("Chưa kết nối được máy chủ đăng nhập.");
+      return;
+    }
+    const { error: resetError } = await supabase.auth.resetPasswordForEmail(resetEmail.trim(), {
+      redirectTo: `${window.location.origin}/login`,
+    });
+    if (resetError) {
+      setError("Chưa gửi được email đặt lại mật khẩu.");
+      return;
+    }
+    setNotice("Mình đã gửi email đặt lại mật khẩu.");
     setResetOpen(false);
   }
 
@@ -186,7 +223,7 @@ export function LoginForm() {
               role="tab"
               aria-selected={mode === "login"}
               onClick={() => switchMode("login")}
-              className={`font-heading h-10 rounded-lg px-2 text-xs font-bold transition sm:text-sm ${
+              className={`font-heading h-10 cursor-pointer rounded-lg px-2 text-xs font-bold transition sm:text-sm ${
                 mode === "login"
                   ? "bg-white text-[#0F172A] shadow-xs"
                   : "text-slate-500 hover:text-slate-800"
@@ -199,13 +236,13 @@ export function LoginForm() {
               role="tab"
               aria-selected={mode === "register"}
               onClick={() => switchMode("register")}
-              className={`font-heading h-10 rounded-lg px-2 text-xs font-bold transition sm:text-sm ${
+              className={`font-heading h-10 cursor-pointer rounded-lg px-2 text-xs font-bold transition sm:text-sm ${
                 mode === "register"
                   ? "bg-white text-[#0F172A] shadow-xs"
                   : "text-slate-500 hover:text-slate-800"
               }`}
             >
-              Đăng ký dùng thử 7 ngày
+              Đăng ký 
             </button>
           </div>
 
@@ -214,7 +251,7 @@ export function LoginForm() {
               <button
                 type="button"
                 onClick={onGoogle}
-                className="flex h-11 w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-[#0F172A] shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
+                className="flex h-11 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-[#0F172A] shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
               >
                 <GoogleIcon />
                 Tiếp tục với Google
@@ -227,12 +264,13 @@ export function LoginForm() {
               </div>
 
               <label className="block text-sm font-medium text-[#0F172A]">
-                Email hoặc Số điện thoại
+                Email
                 <input
+                  type="email"
                   value={identity}
                   onChange={(event) => setIdentity(event.target.value)}
                   autoComplete="username"
-                  placeholder="thayhung@gmail.com hoặc 0912..."
+                  placeholder="thayhung@gmail.com"
                   className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-[#0F172A] outline-none transition placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-3 focus:ring-blue-500/10"
                 />
               </label>
@@ -250,7 +288,7 @@ export function LoginForm() {
                   <button
                     type="button"
                     onClick={() => setShowPassword((current) => !current)}
-                    className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center text-slate-400 transition hover:text-slate-700"
+                    className="absolute top-1/2 right-3 flex -translate-y-1/2 cursor-pointer items-center text-slate-400 transition hover:text-slate-700"
                     aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -262,7 +300,7 @@ export function LoginForm() {
                 <button
                   type="button"
                   onClick={() => setResetOpen((current) => !current)}
-                  className="text-xs font-semibold text-[#2563EB] transition hover:text-[#1D4ED8] sm:text-sm"
+                  className="cursor-pointer text-xs font-semibold text-[#2563EB] transition hover:text-[#1D4ED8] sm:text-sm"
                 >
                   Quên mật khẩu?
                 </button>
@@ -283,7 +321,7 @@ export function LoginForm() {
                   <button
                     type="button"
                     onClick={onReset}
-                    className="mt-2.5 h-9 rounded-xl bg-[#0F172A] px-3.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+                    className="mt-2.5 h-9 cursor-pointer rounded-xl bg-[#0F172A] px-3.5 text-xs font-semibold text-white transition hover:bg-slate-800"
                   >
                     Gửi hướng dẫn
                   </button>
@@ -304,7 +342,7 @@ export function LoginForm() {
               <button
                 type="submit"
                 disabled={busy}
-                className="font-heading h-11 w-full rounded-xl bg-[#2563EB] text-sm font-bold text-white shadow-[0_12px_24px_-10px_rgba(37,99,235,0.65)] transition hover:bg-[#1D4ED8] disabled:opacity-60"
+                className="font-heading h-11 w-full cursor-pointer rounded-xl bg-[#2563EB] text-sm font-bold text-white shadow-[0_12px_24px_-10px_rgba(37,99,235,0.65)] transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 Đăng nhập vào lớp học →
               </button>
@@ -317,7 +355,7 @@ export function LoginForm() {
             <form onSubmit={onRegister} className="mt-6 space-y-4">
               <div className="flex items-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/80 px-3.5 py-2 text-xs font-semibold text-emerald-800">
                 <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                <span>Miễn phí dùng thử 7 ngày</span>
+                <span>Miễn phí dùng thử 30 ngày</span>
               </div>
 
               <label className="block text-sm font-medium text-[#0F172A]">
@@ -325,13 +363,28 @@ export function LoginForm() {
                 <input
                   value={teacherName}
                   onChange={(event) => setTeacherName(event.target.value)}
+                  spellCheck={false}
+                  autoCorrect="off"
                   placeholder="Thầy Hùng"
                   className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-[#0F172A] outline-none transition placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-3 focus:ring-blue-500/10"
                 />
               </label>
 
               <label className="block text-sm font-medium text-[#0F172A]">
-                Số điện thoại (Zalo)
+                Môn dạy
+                <select
+                  value={subject}
+                  onChange={(event) => setSubject(event.target.value)}
+                  className="mt-1.5 h-11 w-full cursor-pointer rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-[#0F172A] outline-none focus:border-[#2563EB]"
+                >
+                  {["Toán", "Vật lý", "Hóa học", "Tiếng Anh", "Sinh học", "Ngữ văn"].map((item) => (
+                    <option key={item}>{item}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block text-sm font-medium text-[#0F172A]">
+                SĐT Zalo
                 <input
                   value={phone}
                   onChange={(event) => setPhone(event.target.value)}
@@ -367,7 +420,7 @@ export function LoginForm() {
                   <button
                     type="button"
                     onClick={() => setShowPassword((current) => !current)}
-                    className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center text-slate-400 transition hover:text-slate-700"
+                    className="absolute top-1/2 right-3 flex -translate-y-1/2 cursor-pointer items-center text-slate-400 transition hover:text-slate-700"
                     aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -384,9 +437,9 @@ export function LoginForm() {
               <button
                 type="submit"
                 disabled={busy}
-                className="font-heading h-11 w-full rounded-xl bg-[#2563EB] text-sm font-bold text-white shadow-[0_12px_24px_-10px_rgba(37,99,235,0.65)] transition hover:bg-[#1D4ED8] disabled:opacity-60"
+                className="font-heading h-11 w-full cursor-pointer rounded-xl bg-[#2563EB] text-sm font-bold text-white shadow-[0_12px_24px_-10px_rgba(37,99,235,0.65)] transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Tạo lớp dùng thử 7 ngày miễn phí →
+                Tạo lớp dùng thử 30 ngày miễn phí →
               </button>
 
               <div className="flex items-center gap-3 text-xs font-medium text-slate-400">
@@ -398,7 +451,7 @@ export function LoginForm() {
               <button
                 type="button"
                 onClick={onGoogle}
-                className="flex h-11 w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-[#0F172A] shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
+                className="flex h-11 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-[#0F172A] shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
               >
                 <GoogleIcon />
                 Đăng ký nhanh bằng Google

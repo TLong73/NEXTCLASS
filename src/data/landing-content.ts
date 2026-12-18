@@ -64,29 +64,29 @@ export const JOURNEY_STEPS = [
   {
     index: "01",
     icon: "preview",
-    title: "Tạo lớp học mẫu",
-    text: "Trải nghiệm ngay giao diện và các tính năng mà không cần tạo tài khoản.",
+    title: "Tạo tài khoản",
+    text: "Trải nghiệm ngay giao diện và các tính năng.",
   },
   {
     index: "02",
     icon: "trial",
-    title: "Dùng thử 7 ngày trên lớp thật",
-    text: "Trải nghiệm miễn phí trên chính danh sách học sinh thật của thầy/cô.",
+    title: "Dùng thử 30 ngày miễn phí trên lớp thật",
+    text: "Trải nghiệm trên danh sách học sinh thật của thầy/cô.",
   },
   {
     index: "03",
     icon: "",
     title: "Chốt gói đăng ký ",
-    text: "Chỉ thanh toán khi thực sự hài lòng. Giữ nguyên 100% dữ liệu 7 ngày dùng thử.",
+    text: "Chỉ thanh toán khi thực sự hài lòng. Giữ nguyên 100% dữ liệu 30 ngày dùng thử.",
   },
 ] as const;
 
 export const PLUS_FEATURES = [
   "Không giới hạn số lớp và học sinh",
   "Quản lý lớp học thông minh",
-  "Chỉ tính học phí các buổi có mặt",
   "Tạo phiếu học phí kèm mã QR",
-  "Quản lý công nợ và lịch sử thu phí từng kỳ",
+  "Quản lý học phí và lịch sử thu phí",
+  "Hỗ trợ kỹ thuật 24/7"
 ] as const;
 
 export const PRO_FEATURES = [
@@ -153,8 +153,8 @@ export const HOME_FAQS = [
     answer: "Có. Dữ liệu được bảo vệ theo chính sách bảo mật của nền tảng.",
   },
   {
-    question: "Sau 7 ngày dùng thử, nếu chốt gói đăng ký có phải nhập lại dữ liệu không?",
-    answer: "Không cần. Dữ liệu 7 ngày dùng thử được giữ nguyên.",
+    question: "Sau 30 ngày dùng thử, nếu chốt gói đăng ký có phải nhập lại dữ liệu không?",
+    answer: "Không cần. Dữ liệu 30 ngày dùng thử được giữ nguyên.",
   },
   {
     question: "Gói Plus và gói Pro khác nhau điểm nào quan trọng nhất?",

@@ -4,9 +4,12 @@ import { usePathname } from "next/navigation";
 
 const ZALO_PHONE = process.env.NEXT_PUBLIC_ZALO_PHONE || "0982417689";
 
+const WORKSPACE = ["/dashboard", "/lop-hoc", "/cham-bai", "/hoc-phi", "/tai-khoan", "/admin"];
+
 export function ZaloFloatingButton() {
   const pathname = usePathname();
-  if (pathname.startsWith("/thi/") || pathname.startsWith("/demo")) return null;
+  const inWorkspace = WORKSPACE.some((path) => pathname === path || pathname.startsWith(`${path}/`));
+  if (inWorkspace || pathname.startsWith("/thi/") || pathname.startsWith("/demo")) return null;
 
   return (
     <a

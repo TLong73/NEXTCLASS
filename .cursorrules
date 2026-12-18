@@ -50,10 +50,10 @@ Tổng luôn tối đa **10,00**.
 ## 5. Giá theo năm học
 Không trừ tiền tự động mỗi tháng. Hợp đồng 12 tháng, chuyển khoản một lần.
 
-1. Dùng thử 7 ngày trên lớp thật, tại `tengv.nextclass.vn`. Chưa mua tên miền `.vn`.
+1. Dùng thử 30 ngày trên lớp thật, tại `tengv.nextclass.vn`. Chưa mua tên miền `.vn`.
 2. Thấy ổn mới ký hợp đồng 1 năm. Nhận tiền rồi mới mua tên miền `.vn` trỏ vào tài khoản cũ, giữ nguyên dữ liệu.
 
 - **NextClass Plus:** **3.500.000đ / năm đầu**. Gia hạn từ năm thứ 2: **1.500.000đ/năm**. Tên miền phụ `tengv.nextclass.vn`. Tối đa 2 lớp (80 học sinh). Điểm danh 1 chạm, quản lý ca học, copy thiệp học phí VietQR.
 - **NextClass Pro:** **5.500.000đ / năm đầu**. Gia hạn từ năm thứ 2: **2.200.000đ/năm**. Tặng tên miền riêng `.vn` năm đầu (ví dụ `toanthayhung.vn`). Không giới hạn lớp, tối đa 250 học sinh. Gồm cả Plus, cộng chấm phiếu 3 phần và copy phiếu báo điểm.
 
-`supabase/schema.sql`: bảng `tenants` giữ `plan_tier`, `trial_ends_at` (7 ngày), `subscription_ends_at` (12 tháng). Form đăng ký: `src/components/TrialRegisterModal.tsx`.
+`supabase/schema.sql`: bảng `tenants` giữ `plan_tier`, `trial_ends_at` (30 ngày), `subscription_ends_at` (12 tháng). Form đăng ký: `src/components/TrialRegisterModal.tsx`.

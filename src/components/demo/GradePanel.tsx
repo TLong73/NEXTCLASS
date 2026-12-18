@@ -1,19 +1,21 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import {
+  AlertCircle,
   Archive,
-  ArrowLeft,
-  Calculator,
   Calendar,
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   FileText,
+  Paperclip,
   ImageIcon,
   ImagePlus,
   ListChecks,
@@ -26,9 +28,7 @@ import {
   Search,
   Settings2,
   Sparkles,
-  Target,
   Trash2,
-  Trophy,
   Unlock,
   X,
   ZoomIn,
@@ -37,7 +37,9 @@ import { ScoreReportModal } from "@/components/demo/ScoreReportModal";
 import { useSentMarks } from "@/components/demo/StudentPickList";
 import type { DemoAttempt, ManualScore } from "@/data/mockDemoData";
 import { DEFAULT_COMMENT } from "@/data/mockDemoData";
+import { MenuSelect } from "@/components/ui/MenuSelect";
 import { examSlug, localISODate, type StoredExam, type StoredStudent } from "@/lib/classStore";
+import { uploadExamFile, examFileKind } from "@/lib/examFile";
 import {
   EXAM_SYNC_EVENT,
   loadSubmissions,
@@ -47,7 +49,16 @@ import {
   type StudentAnswer,
 } from "@/lib/examStore";
 import { classTitle } from "@/lib/format";
-import { gradeSheet, rankFor, type Choice, type Exam, type GradeResult, type SheetAnswers } from "@/lib/grading";
+import {
+  DEFAULT_QUESTION_POINTS,
+  getPartMaxScores,
+  gradeSheet,
+  rankFor,
+  type Choice,
+  type Exam,
+  type GradeResult,
+  type SheetAnswers,
+} from "@/lib/grading";
 
 const choices: Choice[] = ["A", "B", "C", "D"];
 
@@ -86,10 +97,16 @@ export type EssayQuestionItem = {
   sampleSolutionImages: string[];
 };
 
+type ExamStatus = "scheduled" | "open" | "closed";
+
 type ExamExtended = StoredExam & {
   openAt?: string;
   closeAt?: string;
+  statusChoice?: ExamStatus;
   essay?: EssayQuestionItem[];
+  part1Point?: number;
+  part2Point?: number;
+  part3Point?: number;
 };
 
 type AttemptWithEssay = DemoAttempt & {
@@ -114,9 +131,14 @@ type GradedRow = {
 type StatusToastState = {
   examId: string;
   title: string;
-  prevAccepting: boolean;
-  nextAccepting: boolean;
+  prev: ExamStatus;
+  next: ExamStatus;
 };
+
+function safeMaxScore(value: unknown, fallback = 10): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
+}
 
 function formatScore(value: number): string {
   const rounded = Math.round(value * 100) / 100;
@@ -155,18 +177,84 @@ async function compressSolutionImage(file: File, maxDim = 1280, quality = 0.82):
       image.src = rawUrl;
     });
 
-    const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const maxSide = Math.max(img.width, img.height);
+    if (maxSide <= 0) return rawUrl;
+
+    const ratio = Math.min(1, maxDim / maxSide);
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(img.width * ratio));
     canvas.height = Math.max(1, Math.round(img.height * ratio));
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return rawUrl;
+
+    // Tô nền trắng để ảnh PNG trong suốt không bị chuyển thành nền đen khi xuất JPEG
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL("image/jpeg", quality);
   } catch {
     return rawUrl;
   }
+}
+
+const MANUAL_CLOSE_KEY = "nextclass-manual-exam-close";
+
+function readManualCloses(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(MANUAL_CLOSE_KEY) || "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberManualClose(examId: string, closed: boolean) {
+  if (typeof window === "undefined") return;
+  try {
+    const ids = new Set(readManualCloses());
+    if (closed) ids.add(examId);
+    else ids.delete(examId);
+    window.localStorage.setItem(MANUAL_CLOSE_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Bỏ qua khi trình duyệt chặn hoặc hết dung lượng localStorage
+  }
+}
+
+function saveSubmissionsSafe(nextSubs: RawSubmission[]): { ok: boolean; error?: string } {
+  try {
+    saveSubmissions(nextSubs);
+    return { ok: true };
+  } catch (err) {
+    const isQuota =
+      err instanceof DOMException &&
+      (err.name === "QuotaExceededError" || err.name === "NS_ERROR_DOM_QUOTA_REACHED");
+    return {
+      ok: false,
+      error: isQuota
+        ? "Bộ nhớ trình duyệt đã đầy, chưa lưu được bài chấm. Hãy xóa bớt đề cũ hoặc giảm ảnh."
+        : "Chưa lưu được bài chấm vào bộ nhớ trình duyệt.",
+    };
+  }
+}
+
+function localStamp(date = new Date()) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function examPhase(
+  exam: { accepting?: boolean; openAt?: string; closeAt?: string; statusChoice?: ExamStatus },
+  now = localStamp(),
+): ExamStatus {
+  if (exam.statusChoice === "scheduled" || exam.statusChoice === "open" || exam.statusChoice === "closed") {
+    return exam.statusChoice;
+  }
+  if (exam.closeAt && exam.closeAt <= now) return "closed";
+  if (exam.openAt && exam.openAt > now) return "scheduled";
+  if (exam.accepting === false) return "closed";
+  return "open";
 }
 
 function formatScheduleLabel(isoDateTime?: string) {
@@ -221,33 +309,548 @@ function resolveEssayScore(
   submitted: boolean,
   attempt: AttemptWithEssay | null,
   submission: RawSubmission | null,
+  maxEssay = 10,
 ): number | null {
   if (!hasEssay || !submitted) return null;
-  if (typeof attempt?.essayScore === "number") {
-    return clamp(attempt.essayScore, 10);
+  const limit = safeMaxScore(maxEssay, 10);
+
+  if (typeof attempt?.essayScore === "number" && Number.isFinite(attempt.essayScore)) {
+    return clamp(attempt.essayScore, limit);
   }
   if (
     submission &&
     (submission.status === "reviewed" || submission.status === "ai_graded") &&
-    typeof submission.totalScore === "number"
+    typeof submission.totalScore === "number" &&
+    Number.isFinite(submission.totalScore)
   ) {
-    return clamp(submission.totalScore, 10);
+    return clamp(submission.totalScore, limit);
   }
   if (attempt?.essayGrades && attempt.essayGrades.length > 0) {
     return clamp(
-      attempt.essayGrades.reduce((sum, g) => sum + g.score, 0),
-      10,
+      attempt.essayGrades.reduce((sum, g) => sum + (Number.isFinite(g.score) ? g.score : 0), 0),
+      limit,
     );
   }
   if (submission?.questionGrades && submission.questionGrades.length > 0) {
     return clamp(
-      submission.questionGrades.reduce((sum, g) => sum + g.score, 0),
-      10,
+      submission.questionGrades.reduce((sum, g) => sum + (Number.isFinite(g.score) ? g.score : 0), 0),
+      limit,
     );
   }
   return null;
 }
 
+type ScoreBandItem = (typeof bands)[number] & {
+  count: number;
+  percent: number;
+};
+
+function ScorePieChart({
+  bands: items,
+  totalGraded,
+  hoveredBand,
+  onHoverBand,
+}: {
+  bands: ScoreBandItem[];
+  totalGraded: number;
+  hoveredBand: string | null;
+  onHoverBand: (label: string | null) => void;
+}) {
+  const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const size = 168;
+  const cx = size / 2;
+  const cy = size / 2;
+  const radius = 74;
+
+  const slices = useMemo(() => {
+    if (totalGraded <= 0) return [];
+    let currentAngle = -Math.PI / 2;
+
+    return items
+      .map((item, bandIndex) => ({ ...item, bandIndex }))
+      .filter((item) => item.count > 0)
+      .map((item) => {
+        const fraction = item.count / totalGraded;
+        const sweep = fraction * Math.PI * 2;
+        const startAngle = currentAngle;
+        const endAngle = currentAngle + sweep;
+        const midAngle = startAngle + sweep / 2;
+        currentAngle = endAngle;
+
+        const isFullCircle = fraction >= 0.9999;
+        const x1 = cx + radius * Math.cos(startAngle);
+        const y1 = cy + radius * Math.sin(startAngle);
+        const x2 = cx + radius * Math.cos(endAngle);
+        const y2 = cy + radius * Math.sin(endAngle);
+        const largeArc = sweep > Math.PI ? 1 : 0;
+
+        const pathData = isFullCircle
+          ? ""
+          : `M ${cx} ${cy} L ${x1.toFixed(3)} ${y1.toFixed(3)} A ${radius} ${radius} 0 ${largeArc} 1 ${x2.toFixed(3)} ${y2.toFixed(3)} Z`;
+
+        const labelRadius = isFullCircle ? 0 : radius * 0.6;
+        const lx = cx + labelRadius * Math.cos(midAngle);
+        const ly = cy + labelRadius * Math.sin(midAngle);
+
+        const popDistance = 5;
+        const tx = isFullCircle ? 0 : Math.cos(midAngle) * popDistance;
+        const ty = isFullCircle ? 0 : Math.sin(midAngle) * popDistance;
+
+        return {
+          ...item,
+          isFullCircle,
+          pathData,
+          lx,
+          ly,
+          tx,
+          ty,
+        };
+      });
+  }, [items, totalGraded, cx, cy]);
+
+  return (
+    <div
+      className="mt-3 flex flex-col items-center gap-6 sm:flex-row sm:items-center"
+      role="img"
+      aria-label={items.map((band) => `${band.label}: ${band.count} em (${band.percent}%)`).join(", ")}
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        className="shrink-0 overflow-visible"
+      >
+        <defs>
+          {items.map((item, idx) => (
+            <linearGradient
+              key={item.label}
+              id={`pie-grad-${reactId}-${idx}`}
+              x1="0%"
+              y1="0%"
+              x2="100%"
+              y2="100%"
+            >
+              <stop offset="0%" stopColor={item.gradFrom} />
+              <stop offset="100%" stopColor={item.gradTo} />
+            </linearGradient>
+          ))}
+        </defs>
+
+        {totalGraded <= 0 ? (
+          <g>
+            <circle
+              cx={cx}
+              cy={cy}
+              r={radius}
+              fill="#F8FAFC"
+              stroke="#CBD5E1"
+              strokeWidth={1.5}
+              strokeDasharray="4 4"
+            />
+            <text
+              x={cx}
+              y={cy}
+              textAnchor="middle"
+              dominantBaseline="central"
+              className="fill-[#64748B] text-xs font-semibold"
+            >
+              Chưa có điểm
+            </text>
+          </g>
+        ) : (
+          slices.map((slice) => {
+            const isActive = hoveredBand === slice.label;
+            const isDimmed = hoveredBand !== null && !isActive;
+
+            return (
+              <g
+                key={slice.label}
+                onMouseEnter={() => onHoverBand(slice.label)}
+                onMouseLeave={() => onHoverBand(null)}
+                style={{
+                  transform: isActive
+                    ? `translate(${slice.tx.toFixed(2)}px, ${slice.ty.toFixed(2)}px)`
+                    : "translate(0px, 0px)",
+                  opacity: isDimmed ? 0.72 : 1,
+                  transition: "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease",
+                }}
+                className="cursor-pointer"
+              >
+                {slice.isFullCircle ? (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={radius}
+                    fill={`url(#pie-grad-${reactId}-${slice.bandIndex})`}
+                    stroke="#FFFFFF"
+                    strokeWidth={2}
+                  />
+                ) : (
+                  <path
+                    d={slice.pathData}
+                    fill={`url(#pie-grad-${reactId}-${slice.bandIndex})`}
+                    stroke="#FFFFFF"
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                  />
+                )}
+
+                {slice.percent >= 8 ? (
+                  <text
+                    x={slice.lx}
+                    y={slice.ly}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    className="pointer-events-none fill-white font-heading text-[11.5px] font-extrabold select-none"
+                  >
+                    {slice.percent}%
+                  </text>
+                ) : null}
+              </g>
+            );
+          })
+        )}
+      </svg>
+
+      <div className="w-full flex-1 space-y-1.5">
+        {items.map((band) => {
+          const isActive = hoveredBand === band.label;
+          return (
+            <div
+              key={band.label}
+              onMouseEnter={() => onHoverBand(band.label)}
+              onMouseLeave={() => onHoverBand(null)}
+              className={`flex cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs transition ${
+                isActive ? "bg-[#F1F5F9]" : "hover:bg-[#F8FAFC]"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: band.color }}
+                />
+                <span className="font-semibold text-[#334155]">{band.label}</span>
+              </div>
+
+              <span className="font-heading font-bold text-[#0F172A] tabular-nums">
+                {band.count} <span className="font-medium text-[#64748B]">HS</span>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function paperOf(exam: ExamExtended): Exam {
+  return {
+    title: exam.title,
+    part1: exam.part1.map((answer, index) => ({ id: index + 1, answer, solution: `Đáp án ${answer}.` })),
+    part2: exam.part2.map((answers, index) => ({
+      id: exam.part1.length + index + 1,
+      answers,
+      solution: "Đối chiếu 4 ý a b c d.",
+    })),
+    part3: exam.part3.map((answer, index) => ({
+      id: exam.part1.length + exam.part2.length + index + 1,
+      answer,
+      solution: `Đáp án ${answer}.`,
+    })),
+    part1Point: exam.part1Point,
+    part2Point: exam.part2Point,
+    part3Point: exam.part3Point,
+  };
+}
+
+function scoreAttempt(attempt: DemoAttempt, paper: Exam): GradeResult {
+  const maxes = getPartMaxScores(paper);
+  if (attempt.manual) {
+    const part1 = clamp(attempt.manual.part1, maxes.part1);
+    const part2 = clamp(attempt.manual.part2, maxes.part2);
+    const part3 = clamp(attempt.manual.part3, maxes.part3);
+    return {
+      part1,
+      part2,
+      part3,
+      part1Max: maxes.part1,
+      part2Max: maxes.part2,
+      part3Max: maxes.part3,
+      maxTotal: maxes.total,
+      total: clamp(part1 + part2 + part3, maxes.total),
+      questions: [],
+    };
+  }
+  return gradeSheet(fitSheet(attempt, paper), paper);
+}
+
+function fitSheet(attempt: DemoAttempt, paper: Exam): SheetAnswers {
+  return {
+    part1: paper.part1.map((_, index) => attempt.part1[index] ?? null),
+    part2: paper.part2.map((_, index) => {
+      const row = attempt.part2[index] ?? [];
+      return [row[0] ?? null, row[1] ?? null, row[2] ?? null, row[3] ?? null];
+    }),
+    part3: paper.part3.map((_, index) => attempt.part3[index] ?? ""),
+  };
+}
+
+function blankSheet(paper: Exam): SheetAnswers {
+  return {
+    part1: paper.part1.map(() => null),
+    part2: paper.part2.map(() => [null, null, null, null]),
+    part3: paper.part3.map(() => ""),
+  };
+}
+
+function withManual(
+  exam: StoredExam,
+  student: StoredStudent,
+  attempt: AttemptWithEssay | null,
+  grade: GradeResult | null,
+  part: keyof ManualScore,
+  value: number,
+  paper: Exam,
+): DemoAttempt {
+  const base = grade ?? { part1: 0, part2: 0, part3: 0, total: 0, questions: [] };
+  const sheet = attempt ? fitSheet(attempt, paper) : blankSheet(paper);
+  const nextAttempt: AttemptWithEssay = {
+    id: attempt?.id ?? `${exam.id}:${student.id}`,
+    classId: exam.classId,
+    examId: exam.id,
+    studentId: student.id,
+    studentName: student.name,
+    source: "live",
+    comment: attempt?.comment,
+    manual: { part1: base.part1, part2: base.part2, part3: base.part3, [part]: value },
+    ...sheet,
+    ...(attempt?.essayScore !== undefined ? { essayScore: attempt.essayScore } : {}),
+    ...(attempt?.essayGrades ? { essayGrades: attempt.essayGrades } : {}),
+    ...(attempt?.essayAnswers ? { essayAnswers: attempt.essayAnswers } : {}),
+  };
+  return nextAttempt as DemoAttempt;
+}
+
+function withComment(
+  exam: StoredExam,
+  student: StoredStudent,
+  attempt: AttemptWithEssay | null,
+  paper: Exam,
+  comment: string,
+): DemoAttempt {
+  const sheet = attempt ? fitSheet(attempt, paper) : blankSheet(paper);
+  const nextAttempt: AttemptWithEssay = {
+    id: attempt?.id ?? `${exam.id}:${student.id}`,
+    classId: exam.classId,
+    examId: exam.id,
+    studentId: student.id,
+    studentName: student.name,
+    source: attempt?.source ?? "live",
+    comment,
+    manual: attempt?.manual ?? null,
+    ...sheet,
+    ...(attempt?.essayScore !== undefined ? { essayScore: attempt.essayScore } : {}),
+    ...(attempt?.essayGrades ? { essayGrades: attempt.essayGrades } : {}),
+    ...(attempt?.essayAnswers ? { essayAnswers: attempt.essayAnswers } : {}),
+  };
+  return nextAttempt as DemoAttempt;
+}
+
+function clamp(value: number, max: number) {
+  if (!Number.isFinite(value)) return 0;
+  const safeMax = Number.isFinite(max) && max >= 0 ? max : 0;
+  return Math.round(Math.min(safeMax, Math.max(0, value)) * 100) / 100;
+}
+
+function formatViDate(iso: string) {
+  const [year, month, day] = iso.split("-");
+  if (!year || !month || !day) return iso;
+  return `${day}/${month}/${year}`;
+}
+
+type QuestionErrorItem = {
+  key: string;
+  label: string;
+  sectionLabel: string;
+  order: number;
+  wrongCount: number;
+  attemptedCount: number;
+  wrongPercent: number;
+};
+
+function QuestionErrorCard({
+  items,
+  hasDetailedData,
+  gradedCount,
+}: {
+  items: QuestionErrorItem[];
+  hasDetailedData: boolean;
+  gradedCount: number;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  const wrongItems = useMemo(() => items.filter((item) => item.wrongCount > 0), [items]);
+  const maxWrongPercent = wrongItems.length > 0 ? wrongItems[0].wrongPercent : 0;
+  const topMissed = useMemo(
+    () => (maxWrongPercent > 0 ? wrongItems.filter((item) => item.wrongPercent === maxWrongPercent) : []),
+    [wrongItems, maxWrongPercent],
+  );
+
+  const visibleItems = expanded ? wrongItems : wrongItems.slice(0, 5);
+  const hasMore = wrongItems.length > 5;
+
+  return (
+    <div className="flex flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-4">
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-heading text-sm font-bold text-[#0F172A]">Tỷ lệ câu sai</h3>
+          <span className="text-xs font-semibold text-[#64748B] tabular-nums">
+            {wrongItems.length > 0 ? `${wrongItems.length}/${items.length} câu có HS sai` : `${items.length} câu`}
+          </span>
+        </div>
+
+        {gradedCount === 0 ? (
+          <div className="mt-4 flex min-h-[148px] items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-4 text-center text-xs font-medium text-[#64748B]">
+            Chưa có bài nộp để thống kê câu sai.
+          </div>
+        ) : !hasDetailedData ? (
+          <div className="mt-4 flex min-h-[148px] items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-4 text-center text-xs font-medium text-[#64748B]">
+            Chưa có chi tiết từng câu (đang dùng điểm nhập tay theo phần).
+          </div>
+        ) : wrongItems.length === 0 ? (
+          <div className="mt-4 flex min-h-[148px] items-center justify-center rounded-xl border border-[#DCFCE7] bg-[#F0FDF4] px-4 text-center text-xs font-semibold text-[#15803D]">
+            Tất cả học sinh đã nộp đều làm đúng toàn bộ các câu.
+          </div>
+        ) : (
+          <div className="mt-3 space-y-3">
+            {topMissed.length > 0 ? (
+              <div className="flex items-start gap-2.5 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3 py-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#E11D48]" />
+                <div className="min-w-0 flex-1 text-xs leading-relaxed">
+                  <span className="font-bold text-[#9F1239]">Sai nhiều nhất: </span>
+                  <span className="font-heading font-extrabold text-[#0F172A]">
+                    {topMissed.map((q) => `${q.label} (${q.sectionLabel})`).join(", ")}
+                  </span>
+                  <span className="ml-1.5 inline-flex items-center rounded-md bg-white px-1.5 py-0.5 font-heading text-[11px] font-extrabold text-[#E11D48] tabular-nums">
+                    {maxWrongPercent}% ({topMissed[0].wrongCount}/{topMissed[0].attemptedCount} HS)
+                  </span>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="space-y-2">
+              {visibleItems.map((item) => {
+                const barColor =
+                  item.wrongPercent >= 60
+                    ? "#E11D48"
+                    : item.wrongPercent >= 35
+                      ? "#F59E0B"
+                      : "#2563EB";
+
+                return (
+                  <div key={item.key} className="flex items-center gap-2.5 text-xs">
+                    <div className="flex w-28 shrink-0 items-center gap-1.5 truncate">
+                      <span className="font-heading font-bold text-[#0F172A]">{item.label}</span>
+                      <span className="rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-semibold text-[#64748B]">
+                        {item.sectionLabel}
+                      </span>
+                    </div>
+
+                    <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[#F1F5F9]">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.max(4, item.wrongPercent)}%`,
+                          backgroundColor: barColor,
+                        }}
+                      />
+                    </div>
+
+                    <div className="w-20 shrink-0 text-right font-heading font-bold text-[#0F172A] tabular-nums">
+                      {item.wrongPercent}%{" "}
+                      <span className="font-sans text-[11px] font-medium text-[#64748B]">
+                        ({item.wrongCount}/{item.attemptedCount})
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {hasMore ? (
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="mt-2.5 inline-flex cursor-pointer items-center justify-center gap-1 self-end rounded-lg px-2 py-1 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+        >
+          <span>{expanded ? "Thu gọn" : `Xem tất cả ${wrongItems.length} câu sai`}</span>
+          {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function PartField({
+  value,
+  max,
+  onCommit,
+}: {
+  value: number | null;
+  max: number;
+  onCommit: (value: number) => void;
+}) {
+  const [text, setText] = useState(value == null ? "" : formatScore(value));
+  const committingRef = useRef(false);
+
+  useEffect(() => {
+    setText(value == null ? "" : formatScore(value));
+  }, [value]);
+
+  function commit(raw: string) {
+    const cleaned = raw.replace(/\s/g, "").replace(",", ".");
+    const parsed = Number(cleaned);
+    if (!cleaned || !Number.isFinite(parsed)) {
+      setText(value == null ? "" : formatScore(value));
+      return;
+    }
+    const next = clamp(parsed, max);
+    setText(formatScore(next));
+    // Không ghi đè thành điểm manual nếu giá trị thực tế không thay đổi
+    if (value !== null && Math.abs(next - clamp(value, max)) < 1e-6) {
+      return;
+    }
+    onCommit(next);
+  }
+
+  return (
+    <input
+      value={text}
+      inputMode="decimal"
+      aria-label={`Điểm tối đa ${max}`}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={(event) => {
+        if (committingRef.current) {
+          committingRef.current = false;
+          return;
+        }
+        commit(event.currentTarget.value);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          committingRef.current = true;
+          commit(event.currentTarget.value);
+          event.currentTarget.blur();
+          committingRef.current = false;
+        }
+      }}
+      className="h-8 w-16 rounded-xl border border-[#E2E8F0] px-2 text-sm"
+    />
+  );
+}
 export function GradePanel({
   classId,
   classLabel,
@@ -256,6 +859,8 @@ export function GradePanel({
   students,
   exams,
   attempts,
+  viewMode: controlledViewMode,
+  onViewModeChange,
   onSaveExam,
   onDeleteExam,
   onExamAccess,
@@ -268,24 +873,31 @@ export function GradePanel({
   students: StoredStudent[];
   exams: StoredExam[];
   attempts: DemoAttempt[];
+  viewMode?: "archive" | "grading";
+  onViewModeChange?: (mode: "archive" | "grading") => void;
   onSaveExam: (exam: StoredExam) => void;
   onDeleteExam?: (examId: string) => void;
-  onExamAccess: (examId: string, patch: { accepting?: boolean; reveal?: boolean }) => void;
+  onExamAccess: (examId: string, patch: { accepting?: boolean; reveal?: boolean; statusChoice?: ExamStatus }) => void;
   onAttempt: (attempt: DemoAttempt) => void;
 }) {
   const [examId, setExamId] = useState("");
-  const [viewMode, setViewMode] = useState<"archive" | "grading">("archive");
+  const [internalViewMode, setInternalViewMode] = useState<"archive" | "grading">("archive");
+  const viewMode = controlledViewMode ?? internalViewMode;
+  const setViewMode = onViewModeChange ?? setInternalViewMode;
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [editingExam, setEditingExam] = useState<ExamExtended | null>(null);
   const [copiedExamId, setCopiedExamId] = useState<string | null>(null);
   const [slipId, setSlipId] = useState<string | null>(null);
   const [essayDrawerStudentId, setEssayDrawerStudentId] = useState<string | null>(null);
+  const [examViewerOpen, setExamViewerOpen] = useState(false);
+
   const [originUrl, setOriginUrl] = useState("");
+  const [nowStamp, setNowStamp] = useState("");
   const [hoveredBand, setHoveredBand] = useState<string | null>(null);
   const [submissions, setSubmissions] = useState<RawSubmission[]>([]);
 
   const [archiveQuery, setArchiveQuery] = useState("");
-  const [archiveStatus, setArchiveStatus] = useState<"all" | "open" | "closed">("all");
+  const [archiveStatus, setArchiveStatus] = useState<"all" | ExamStatus>("all");
   const [statusMenuId, setStatusMenuId] = useState<string | null>(null);
   const [statusMenuCoords, setStatusMenuCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -293,11 +905,32 @@ export function GradePanel({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletedExamIds, setDeletedExamIds] = useState<string[]>([]);
   const [statusToast, setStatusToast] = useState<StatusToastState | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
 
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
   const statusMenuRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const sentMarks = useSentMarks();
+
+  useEffect(() => {
+    setExamId("");
+    setCreatorOpen(false);
+    setEditingExam(null);
+    setSlipId(null);
+    setEssayDrawerStudentId(null);
+    setExamViewerOpen(false);
+    setOpenMenuId(null);
+    setStatusMenuId(null);
+    setConfirmDeleteId(null);
+    setArchiveQuery("");
+    setArchiveStatus("all");
+    setHoveredBand(null);
+    setDeletedExamIds([]);
+    setStatusToast(null);
+    setErrorToast(null);
+    setCopiedExamId(null);
+  }, [classId]);
 
   useEffect(() => {
     function syncSubmissions() {
@@ -312,16 +945,30 @@ export function GradePanel({
     };
   }, []);
 
+  useEffect(() => {
+    setOriginUrl(window.location.origin);
+    setNowStamp(localStamp());
+    const interval = window.setInterval(() => {
+      setNowStamp(localStamp());
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const visibleExams = useMemo(
     () => exams.filter((item) => !deletedExamIds.includes(item.id)),
     [exams, deletedExamIds],
   );
 
   const exam = (visibleExams.find((item) => item.id === examId) ?? visibleExams[0] ?? null) as ExamExtended | null;
-
-  useEffect(() => {
-    setOriginUrl(window.location.origin);
-  }, []);
+  const targetExamId = exam?.id ?? "";
 
   useEffect(() => {
     if (!statusToast) return;
@@ -332,7 +979,20 @@ export function GradePanel({
   }, [statusToast]);
 
   useEffect(() => {
+    if (!errorToast) return;
+    const timer = window.setTimeout(() => {
+      setErrorToast(null);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [errorToast]);
+
+  useEffect(() => {
     if (!openMenuId && !statusMenuId) return;
+    function closeMenus() {
+      setOpenMenuId(null);
+      setStatusMenuId(null);
+      setConfirmDeleteId(null);
+    }
     function handleOutsideClick(event: MouseEvent) {
       const target = event.target as HTMLElement;
       if (
@@ -351,21 +1011,44 @@ export function GradePanel({
         setStatusMenuId(null);
       }
     }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") closeMenus();
+    }
     document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", closeMenus, true);
+    window.addEventListener("resize", closeMenus);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", closeMenus, true);
+      window.removeEventListener("resize", closeMenus);
+    };
   }, [openMenuId, statusMenuId]);
 
-  const paper = exam ? paperOf(exam) : null;
+  const paper = useMemo(() => (exam ? paperOf(exam) : null), [exam]);
   const hasObjective = Boolean(
     exam && (exam.part1.length > 0 || exam.part2.length > 0 || exam.part3.length > 0),
   );
   const hasEssay = Boolean(exam && (exam.essay?.length ?? 0) > 0);
 
-  const classAttempts = attempts.filter((item) => item.examId === exam?.id);
-  const classSubmissions = submissions.filter((item) => item.examId === exam?.id);
+  const classAttempts = useMemo(
+    () => (targetExamId ? attempts.filter((item) => item.examId === targetExamId) : []),
+    [attempts, targetExamId],
+  );
+  const classSubmissions = useMemo(
+    () => (targetExamId ? submissions.filter((item) => item.examId === targetExamId) : []),
+    [submissions, targetExamId],
+  );
 
   const rows: GradedRow[] = useMemo(() => {
     if (!paper || !exam) return [];
+    const objMax = hasObjective ? getPartMaxScores(paper).total : 0;
+    const essayMax = hasEssay
+      ? (exam.essay ?? []).reduce((sum, q) => sum + safeMaxScore(q.maxScore, 0), 0)
+      : 0;
+    const totalMax = objMax + essayMax;
+
     const baseRows = students.map((student) => {
       const attempt = (classAttempts.find((item) => item.studentId === student.id) ??
         null) as AttemptWithEssay | null;
@@ -379,7 +1062,13 @@ export function GradePanel({
             ? { part1: 0, part2: 0, part3: 0, total: 0, questions: [] }
             : null;
 
-      const essayScore = resolveEssayScore(hasEssay, submitted, attempt, submission);
+      const essayScore = resolveEssayScore(
+        hasEssay,
+        submitted,
+        attempt,
+        submission,
+        essayMax > 0 ? essayMax : 10,
+      );
       const essayPending = hasEssay && submitted && essayScore === null;
       const essayAiDraft =
         hasEssay &&
@@ -389,9 +1078,9 @@ export function GradePanel({
         typeof attempt?.essayScore !== "number";
 
       let totalScore: number | null = null;
-      if (submitted) {
+      if (submitted && !essayPending) {
         const objectiveVal = grade?.total ?? 0;
-        totalScore = clamp(objectiveVal + (essayScore ?? 0), 10);
+        totalScore = clamp(objectiveVal + (essayScore ?? 0), totalMax > 0 ? totalMax : 10);
       }
 
       return {
@@ -409,42 +1098,163 @@ export function GradePanel({
     });
 
     const submittedTotals = baseRows
-      .filter((r) => r.submitted && r.totalScore !== null)
+      .filter((r) => r.submitted && !r.essayPending && r.totalScore !== null)
       .map((r) => r.totalScore ?? 0);
 
     return baseRows.map((row) => ({
       ...row,
       rank:
-        row.submitted && row.totalScore !== null
+        row.submitted && !row.essayPending && row.totalScore !== null
           ? rankFor(submittedTotals, row.totalScore)
           : null,
     }));
   }, [students, classAttempts, classSubmissions, paper, exam, hasObjective, hasEssay]);
 
-  const submittedRows = rows.filter((row) => row.submitted && row.totalScore !== null);
+  const gradedRows = useMemo(
+    () => rows.filter((row) => row.submitted && !row.essayPending && row.totalScore !== null),
+    [rows],
+  );
+  const allSubmittedRows = useMemo(() => rows.filter((row) => row.submitted), [rows]);
+  const pendingEssayCount = useMemo(() => rows.filter((row) => row.essayPending).length, [rows]);
 
-  const totals = submittedRows.map((row) => row.totalScore ?? 0);
-  const average = totals.length ? totals.reduce((sum, value) => sum + value, 0) / totals.length : 0;
-  const highest = totals.length ? Math.max(...totals) : 0;
-  const fromEight = totals.filter((score) => score >= 8).length;
-  const rate = totals.length ? Math.round((fromEight / totals.length) * 100) : 0;
+  const totals = gradedRows.map((row) => row.totalScore ?? 0);
   const counts = bands.map((band) => {
     const count = totals.filter(band.match).length;
     const percent = totals.length ? Math.round((count / totals.length) * 100) : 0;
     return { ...band, count, percent };
   });
 
+  const questionErrorStats = useMemo(() => {
+    if (!exam || !paper) {
+      return { items: [], hasDetailedData: false, gradedCount: 0 };
+    }
+
+    type StatBucket = {
+      key: string;
+      label: string;
+      sectionLabel: string;
+      order: number;
+      wrongCount: number;
+      attemptedCount: number;
+    };
+
+    const map = new Map<string, StatBucket>();
+    let orderCounter = 0;
+
+    paper.part1.forEach((q) => {
+      const key = `I-${q.id}`;
+      map.set(key, {
+        key,
+        label: `Câu ${q.id}`,
+        sectionLabel: "Phần I",
+        order: orderCounter++,
+        wrongCount: 0,
+        attemptedCount: 0,
+      });
+    });
+
+    paper.part2.forEach((q) => {
+      const key = `II-${q.id}`;
+      map.set(key, {
+        key,
+        label: `Câu ${q.id}`,
+        sectionLabel: "Phần II",
+        order: orderCounter++,
+        wrongCount: 0,
+        attemptedCount: 0,
+      });
+    });
+
+    paper.part3.forEach((q) => {
+      const key = `III-${q.id}`;
+      map.set(key, {
+        key,
+        label: `Câu ${q.id}`,
+        sectionLabel: "Phần III",
+        order: orderCounter++,
+        wrongCount: 0,
+        attemptedCount: 0,
+      });
+    });
+
+    (exam.essay ?? []).forEach((eq, idx) => {
+      const key = `essay-${eq.id}`;
+      map.set(key, {
+        key,
+        label: `Tự luận ${idx + 1}`,
+        sectionLabel: "Tự luận",
+        order: orderCounter++,
+        wrongCount: 0,
+        attemptedCount: 0,
+      });
+    });
+
+    let hasDetailedData = false;
+
+    allSubmittedRows.forEach((row) => {
+      if (row.grade && row.grade.questions.length > 0) {
+        hasDetailedData = true;
+        row.grade.questions.forEach((q) => {
+          const key = `${q.section}-${q.id}`;
+          const bucket = map.get(key);
+          if (!bucket) return;
+          bucket.attemptedCount += 1;
+          if (!q.correct) {
+            bucket.wrongCount += 1;
+          }
+        });
+      }
+
+      if (hasEssay && row.essayScore !== null) {
+        const essayGrades = row.attempt?.essayGrades ?? row.submission?.questionGrades ?? [];
+        (exam.essay ?? []).forEach((eq) => {
+          const found = essayGrades.find((g) => g.questionId === eq.id);
+          if (!found) return;
+          const bucket = map.get(`essay-${eq.id}`);
+          if (!bucket) return;
+          hasDetailedData = true;
+          bucket.attemptedCount += 1;
+          if (found.score < safeMaxScore(eq.maxScore, 0)) {
+            bucket.wrongCount += 1;
+          }
+        });
+      }
+    });
+
+    const items = Array.from(map.values())
+      .filter((item) => item.attemptedCount > 0)
+      .map((item) => ({
+        ...item,
+        wrongPercent: Math.round((item.wrongCount / item.attemptedCount) * 100),
+      }))
+      .sort((a, b) => {
+        if (b.wrongPercent !== a.wrongPercent) return b.wrongPercent - a.wrongPercent;
+        if (b.wrongCount !== a.wrongCount) return b.wrongCount - a.wrongCount;
+        return a.order - b.order;
+      });
+
+    return {
+      items,
+      hasDetailedData,
+      gradedCount: hasDetailedData ? allSubmittedRows.length : gradedRows.length,
+    };
+  }, [exam, paper, allSubmittedRows, gradedRows.length, hasEssay]);
+
   const visibleParts = useMemo(() => {
     if (!exam) return [];
+    const maxes = getPartMaxScores(exam);
     const list: { key: keyof ManualScore; label: string; max: number }[] = [];
-    if (exam.part1.length > 0) list.push({ key: "part1", label: "Trắc nghiệm", max: 3 });
-    if (exam.part2.length > 0) list.push({ key: "part2", label: "Đúng / Sai", max: 4 });
-    if (exam.part3.length > 0) list.push({ key: "part3", label: "Trả lời ngắn", max: 3 });
+    if (exam.part1.length > 0) list.push({ key: "part1", label: "Trắc nghiệm", max: maxes.part1 });
+    if (exam.part2.length > 0) list.push({ key: "part2", label: "Đúng / Sai", max: maxes.part2 });
+    if (exam.part3.length > 0) list.push({ key: "part3", label: "Trả lời ngắn", max: maxes.part3 });
     return list;
   }, [exam]);
 
   const archiveItems = useMemo(() => {
     const q = archiveQuery.trim().toLowerCase();
+    const refNow = nowStamp || undefined;
+    const rankOrder: Record<ExamStatus, number> = { open: 0, scheduled: 1, closed: 2 };
+
     return visibleExams
       .map((rawItem) => {
         const item = rawItem as ExamExtended;
@@ -452,6 +1262,11 @@ export function GradePanel({
         const itemHasEssay = (item.essay?.length ?? 0) > 0;
         const itemHasObj =
           item.part1.length > 0 || item.part2.length > 0 || item.part3.length > 0;
+        const itemObjMax = itemHasObj ? getPartMaxScores(itemPaper).total : 0;
+        const itemEssayMax = itemHasEssay
+          ? (item.essay ?? []).reduce((sum, eq) => sum + safeMaxScore(eq.maxScore, 0), 0)
+          : 0;
+        const itemTotalMax = itemObjMax + itemEssayMax;
         const itemAttempts = attempts.filter((a) => a.examId === item.id);
         const itemSubs = submissions.filter((s) => s.examId === item.id);
 
@@ -461,13 +1276,26 @@ export function GradePanel({
             itemSubs.some((sub) => sub.studentId === s.id),
         );
 
-        const itemScores = submittedStudents.map((s) => {
+        const itemScores: number[] = [];
+        let pendingCount = 0;
+
+        submittedStudents.forEach((s) => {
           const att = (itemAttempts.find((a) => a.studentId === s.id) ??
             null) as AttemptWithEssay | null;
           const sub = itemSubs.find((x) => x.studentId === s.id) ?? null;
+          const essScore = resolveEssayScore(
+            itemHasEssay,
+            true,
+            att,
+            sub,
+            itemEssayMax > 0 ? itemEssayMax : 10,
+          );
+          if (itemHasEssay && essScore === null) {
+            pendingCount += 1;
+            return;
+          }
           const objScore = att && itemHasObj ? scoreAttempt(att, itemPaper).total : 0;
-          const essScore = resolveEssayScore(itemHasEssay, true, att, sub) ?? 0;
-          return clamp(objScore + essScore, 10);
+          itemScores.push(clamp(objScore + (essScore ?? 0), itemTotalMax > 0 ? itemTotalMax : 10));
         });
 
         const avgScore =
@@ -476,30 +1304,27 @@ export function GradePanel({
             : null;
         return {
           exam: item,
+          phase: examPhase(item, refNow),
           submittedCount: submittedStudents.length,
+          pendingCount,
           avgScore,
         };
       })
-      .filter(({ exam: item }) => {
+      .filter(({ exam: item, phase }) => {
         if (q && !item.title.toLowerCase().includes(q)) return false;
-        if (archiveStatus === "open" && item.accepting === false) return false;
-        if (archiveStatus === "closed" && item.accepting !== false) return false;
+        if (archiveStatus !== "all" && phase !== archiveStatus) return false;
         return true;
       })
-      .sort((a, b) => {
-        const aClosed = a.exam.accepting === false ? 1 : 0;
-        const bClosed = b.exam.accepting === false ? 1 : 0;
-        return aClosed - bClosed;
-      });
-  }, [visibleExams, attempts, submissions, students, archiveQuery, archiveStatus]);
+      .sort((a, b) => rankOrder[a.phase] - rankOrder[b.phase]);
+  }, [visibleExams, attempts, submissions, students, archiveQuery, archiveStatus, nowStamp]);
 
   const closedCount = useMemo(
-    () => archiveItems.filter((entry) => entry.exam.accepting === false).length,
+    () => archiveItems.filter((entry) => entry.phase === "closed").length,
     [archiveItems],
   );
 
   const firstClosedIndex = useMemo(
-    () => archiveItems.findIndex((entry) => entry.exam.accepting === false),
+    () => archiveItems.findIndex((entry) => entry.phase === "closed"),
     [archiveItems],
   );
 
@@ -514,43 +1339,73 @@ export function GradePanel({
     [statusMenuId, visibleExams],
   );
 
+  useEffect(() => {
+    const now = nowStamp || localStamp();
+    const manual = new Set(readManualCloses());
+    visibleExams.forEach((rawExam) => {
+      const item = rawExam as ExamExtended;
+      if (item.statusChoice || item.accepting !== false || !item.openAt || manual.has(item.id)) return;
+      const inWindow = item.openAt <= now && (!item.closeAt || item.closeAt > now);
+      if (inWindow) onExamAccess(item.id, { accepting: true });
+    });
+  }, [visibleExams, onExamAccess, nowStamp]);
+
   async function copyLinkFor(target: StoredExam) {
     const base = originUrl || window.location.origin;
     const url = `${base}/thi/${examSlug(target)}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopiedExamId(target.id);
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
         setCopiedExamId((prev) => (prev === target.id ? null : prev));
+        copyTimerRef.current = null;
       }, 3000);
     } catch {
       setCopiedExamId(null);
+      setErrorToast("Không sao chép được link. Hãy thử copy thủ công.");
     }
   }
 
-  function applyExamStatus(target: ExamExtended, nextAccepting: boolean) {
-    const prevAccepting = target.accepting !== false;
+  function applyExamStatus(target: ExamExtended, next: ExamStatus) {
+    const prev = examPhase(target, nowStamp || undefined);
     setStatusMenuId(null);
-    if (prevAccepting === nextAccepting) return;
+    if (prev === next) return;
 
-    onExamAccess(target.id, { accepting: nextAccepting });
+    rememberManualClose(target.id, next !== "open");
+    onExamAccess(target.id, { accepting: next === "open", statusChoice: next });
     setStatusToast({
       examId: target.id,
       title: target.title,
-      prevAccepting,
-      nextAccepting,
+      prev,
+      next,
     });
   }
 
   function handleUndoStatus() {
     if (!statusToast) return;
-    onExamAccess(statusToast.examId, { accepting: statusToast.prevAccepting });
+    rememberManualClose(statusToast.examId, statusToast.prev !== "open");
+    onExamAccess(statusToast.examId, { accepting: statusToast.prev === "open", statusChoice: statusToast.prev });
     setStatusToast(null);
   }
 
   function handleDeleteExam(targetId: string) {
     setDeletedExamIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
-    if (examId === targetId) setExamId("");
+    if (examId === targetId) {
+      setExamId("");
+      setSlipId(null);
+      setEssayDrawerStudentId(null);
+      setExamViewerOpen(false);
+    }
+    if (editingExam?.id === targetId) {
+      setEditingExam(null);
+      setCreatorOpen(false);
+    }
+    if (statusToast?.examId === targetId) {
+      setStatusToast(null);
+    }
     setConfirmDeleteId(null);
     setOpenMenuId(null);
     onDeleteExam?.(targetId);
@@ -562,8 +1417,8 @@ export function GradePanel({
       return;
     }
     const rect = triggerEl.getBoundingClientRect();
-    const menuWidth = 156;
-    const menuHeight = 88;
+    const menuWidth = 176;
+    const menuHeight = 132;
     const maxLeft = Math.max(12, window.innerWidth - menuWidth - 12);
     const left = Math.min(Math.max(12, rect.left), maxLeft);
     const spaceBelow = window.innerHeight - rect.bottom;
@@ -605,12 +1460,15 @@ export function GradePanel({
     totalEssay: number,
     comment: string,
     goNext: boolean,
-  ) {
-    if (!exam || !paper) return;
+  ): string | null {
+    if (!exam || !paper) return "Không tìm thấy đề kiểm tra.";
     const targetRow = rows.find((r) => r.student.id === student.id);
 
     const formattedGrades: ReportSubmission["questionGrades"] = questionGrades.map((item) => {
-      const qMax = exam.essay?.find((eq) => eq.id === item.questionId)?.maxScore ?? item.maxScore ?? 10;
+      const qMax = safeMaxScore(
+        exam.essay?.find((eq) => eq.id === item.questionId)?.maxScore ?? item.maxScore,
+        10,
+      );
       const feedbackText = item.stepFeedback ?? item.feedback ?? "";
       return {
         questionId: item.questionId,
@@ -651,7 +1509,13 @@ export function GradePanel({
         ? allSubs.map((s, i) => (i === existingIdx ? updatedSub : s))
         : [...allSubs, updatedSub];
 
-    saveSubmissions(nextSubs);
+    const saved = saveSubmissionsSafe(nextSubs);
+    if (!saved.ok) {
+      const msg = saved.error ?? "Chưa lưu được bài chấm vào bộ nhớ trình duyệt.";
+      setErrorToast(msg);
+      return msg;
+    }
+
     setSubmissions(nextSubs);
     window.dispatchEvent(new Event(EXAM_SYNC_EVENT));
 
@@ -675,28 +1539,41 @@ export function GradePanel({
     onAttempt(nextAttempt as DemoAttempt);
 
     if (goNext) {
-      const nextReview = rows.find(
-        (r) =>
-          r.student.id !== student.id &&
-          r.submitted &&
-          (r.essayPending || r.essayAiDraft),
-      );
       const currentIdx = rows.findIndex((r) => r.student.id === student.id);
-      const nextSubmitted = rows.find((r, idx) => idx > currentIdx && r.submitted);
-      const nextTarget = nextReview ?? nextSubmitted ?? null;
-      if (nextTarget) {
+      const afterCurrent = currentIdx >= 0 ? rows.slice(currentIdx + 1) : rows;
+      const beforeCurrent = currentIdx >= 0 ? rows.slice(0, currentIdx) : [];
+
+      const nextReviewAfter = afterCurrent.find(
+        (r) => r.submitted && (r.essayPending || r.essayAiDraft),
+      );
+      const nextReviewBefore = beforeCurrent.find(
+        (r) => r.submitted && (r.essayPending || r.essayAiDraft),
+      );
+      const nextSubmittedAfter = afterCurrent.find((r) => r.submitted);
+
+      const nextTarget = nextReviewAfter ?? nextReviewBefore ?? nextSubmittedAfter ?? null;
+      if (nextTarget && nextTarget.student.id !== student.id) {
         setEssayDrawerStudentId(nextTarget.student.id);
-        return;
+        return null;
       }
     }
 
     setEssayDrawerStudentId(null);
+    return null;
+  }
+
+  function handleSelectExam(nextExamId: string) {
+    setExamId(nextExamId);
+    setHoveredBand(null);
+    setSlipId(null);
+    setEssayDrawerStudentId(null);
+    setExamViewerOpen(false);
   }
 
   return (
     <section className="mx-auto w-full max-w-6xl space-y-4 pb-16">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        {viewMode === "archive" ? (
+      {viewMode === "archive" ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex items-center gap-2">
             <span className="grid h-8 w-8 place-items-center rounded-xl bg-[#EFF6FF] text-[#2563EB]">
               <Archive className="h-4 w-4" />
@@ -705,18 +1582,7 @@ export function GradePanel({
               Kho bài ({visibleExams.length})
             </h2>
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setViewMode("archive")}
-            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs font-semibold text-[#334155] transition hover:border-[#2563EB] hover:text-[#2563EB]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Kho bài ({visibleExams.length})</span>
-          </button>
-        )}
 
-        {viewMode === "archive" ? (
           <button
             type="button"
             onClick={() => {
@@ -726,10 +1592,10 @@ export function GradePanel({
             className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
           >
             <Plus className="h-4 w-4" />
-            Tạo phiếu trả lời
+            Tạo đề
           </button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
       {viewMode === "archive" ? (
         <div className="space-y-3 rounded-2xl border border-[#E2E8F0] bg-white p-4">
@@ -759,11 +1625,12 @@ export function GradePanel({
               <select
                 aria-label="Lọc theo trạng thái"
                 value={archiveStatus}
-                onChange={(e) => setArchiveStatus(e.target.value as "all" | "open" | "closed")}
+                onChange={(e) => setArchiveStatus(e.target.value as "all" | ExamStatus)}
                 className="h-9 w-full cursor-pointer appearance-none rounded-xl border border-[#E2E8F0] bg-white pr-8 pl-3 text-xs font-medium text-[#334155] outline-none focus:border-[#2563EB]"
               >
                 <option value="all">Mọi trạng thái</option>
                 <option value="open">Đang mở</option>
+                <option value="scheduled">Chưa mở</option>
                 <option value="closed">Kết thúc</option>
               </select>
               <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]" />
@@ -776,19 +1643,22 @@ export function GradePanel({
             </div>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
-              <table className="w-full min-w-[640px] border-collapse text-left text-xs lg:table-fixed">
+              <table className="w-full min-w-[860px] border-collapse text-left text-xs lg:table-fixed">
                 <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]">
                   <tr className="h-10">
-                    <th className="px-3.5 font-semibold">Tên phiếu trả lời</th>
-                    <th className="w-36 px-3.5 font-semibold">Trạng thái</th>
-                    <th className="w-36 px-3.5 font-semibold">Đã nộp</th>
-                    <th className="w-24 px-3.5 font-semibold">ĐTB</th>
+                    <th className="w-[22%] px-3.5 font-semibold">Tên đề</th>
+                    <th className="w-32 px-3.5 font-semibold">Trạng thái</th>
+                    <th className="w-28 px-3.5 font-semibold">Đã nộp</th>
+                    <th className="w-16 px-3.5 font-semibold">ĐTB</th>
+                    <th className="px-3.5 font-semibold">Thời gian mở</th>
+                    <th className="px-3.5 font-semibold">Thời gian đóng</th>
                     <th className="w-44 px-3.5 text-right font-semibold">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {archiveItems.map(({ exam: item, submittedCount, avgScore }, index) => {
-                    const isClosed = item.accepting === false;
+                  {archiveItems.map(({ exam: item, phase, submittedCount, pendingCount, avgScore }, index) => {
+                    const isClosed = phase === "closed";
+                    const isScheduled = phase === "scheduled";
                     const isCopied = copiedExamId === item.id;
                     const isMenuOpen = openMenuId === item.id;
                     const isStatusOpen = statusMenuId === item.id;
@@ -796,10 +1666,11 @@ export function GradePanel({
                     const submitPercent =
                       totalStudents > 0 ? Math.min(100, Math.round((submittedCount / totalStudents) * 100)) : 0;
                     const isFullSubmitted = totalStudents > 0 && submittedCount >= totalStudents;
-                    const showClosedDivider = index === firstClosedIndex && closedCount > 0;
+                    const showClosedDivider =
+                      archiveStatus !== "closed" && index === firstClosedIndex && closedCount > 0;
 
                     const openGrading = () => {
-                      setExamId(item.id);
+                      handleSelectExam(item.id);
                       setViewMode("grading");
                     };
 
@@ -808,7 +1679,7 @@ export function GradePanel({
                         {showClosedDivider ? (
                           <tr className="border-y border-[#E2E8F0] bg-[#F8FAFC]">
                             <td
-                              colSpan={5}
+                              colSpan={7}
                               className="px-3.5 py-2 text-[11px] font-bold tracking-wide text-[#64748B] uppercase"
                             >
                               Đã kết thúc ({closedCount})
@@ -821,6 +1692,7 @@ export function GradePanel({
                           tabIndex={0}
                           onClick={openGrading}
                           onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
                             if (e.key === "Enter" || e.key === " ") {
                               e.preventDefault();
                               openGrading();
@@ -833,18 +1705,13 @@ export function GradePanel({
                           }`}
                         >
                           <td className="px-3.5 py-3">
-                            <div className="flex flex-col gap-0.5 pr-2">
-                              <span
-                                className={`font-heading text-sm leading-snug ${
-                                  isClosed ? "font-semibold text-[#64748B]" : "font-bold text-[#0F172A]"
-                                }`}
-                              >
-                                {item.title}
-                              </span>
-                              <span className="text-[11px] font-medium text-[#94A3B8] tabular-nums">
-                                {formatViDate(item.date)}
-                              </span>
-                            </div>
+                            <span
+                              className={`font-heading text-sm leading-snug ${
+                                isClosed ? "font-semibold text-[#64748B]" : "font-bold text-[#0F172A]"
+                              }`}
+                            >
+                              {item.title}
+                            </span>
                           </td>
 
                           <td className="px-3.5 py-3">
@@ -860,10 +1727,18 @@ export function GradePanel({
                               className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition ${
                                 isClosed
                                   ? "bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]"
-                                  : "bg-[#ECFDF5] text-[#15803D] hover:bg-[#D1FAE5]"
+                                  : isScheduled
+                                    ? "bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]"
+                                    : "bg-[#ECFDF5] text-[#15803D] hover:bg-[#D1FAE5]"
                               }`}
                             >
-                              {isClosed ? (
+                              {isScheduled ? (
+                                <>
+                                  <Clock className="h-3 w-3" />
+                                  <span>Chưa mở</span>
+                                  <ChevronDown className="h-3 w-3 opacity-75" />
+                                </>
+                              ) : isClosed ? (
                                 <>
                                   <Lock className="h-3 w-3" />
                                   <span>Kết thúc</span>
@@ -904,7 +1779,10 @@ export function GradePanel({
                             </div>
                           </td>
 
-                          <td className="px-3.5 py-3">
+                          <td
+                            className="px-3.5 py-3"
+                            title={pendingCount > 0 ? `${pendingCount} bài tự luận chờ chấm` : undefined}
+                          >
                             <span
                               className={`font-heading text-sm font-bold tabular-nums ${
                                 avgScore == null
@@ -915,6 +1793,18 @@ export function GradePanel({
                               }`}
                             >
                               {avgScore != null ? formatScore(avgScore) : "—"}
+                            </span>
+                          </td>
+
+                          <td className="px-3.5 py-3">
+                            <span className={`tabular-nums ${item.openAt ? "font-medium text-[#334155]" : "text-[#94A3B8]"}`}>
+                              {item.openAt ? formatScheduleLabel(item.openAt) : "—"}
+                            </span>
+                          </td>
+
+                          <td className="px-3.5 py-3">
+                            <span className={`tabular-nums ${item.closeAt ? "font-medium text-[#334155]" : "text-[#94A3B8]"}`}>
+                              {item.closeAt ? formatScheduleLabel(item.closeAt) : "—"}
                             </span>
                           </td>
 
@@ -976,33 +1866,30 @@ export function GradePanel({
               role="menu"
               style={{ top: statusMenuCoords.top, left: statusMenuCoords.left }}
               onClick={(e) => e.stopPropagation()}
-              className="fixed z-50 w-40 rounded-xl border border-[#E2E8F0] bg-white p-1.5 shadow-lg"
+              className="fixed z-50 w-44 rounded-xl border border-[#E2E8F0] bg-white p-1.5 shadow-lg"
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyExamStatus(activeStatusExam, true)}
-                className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[#15803D] hover:bg-[#ECFDF5]"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Unlock className="h-3.5 w-3.5" />
-                  <span>Đang mở</span>
-                </span>
-                {activeStatusExam.accepting !== false ? <Check className="h-3.5 w-3.5" /> : null}
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => applyExamStatus(activeStatusExam, false)}
-                className="mt-0.5 flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[#B91C1C] hover:bg-[#FEF2F2]"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5" />
-                  <span>Kết thúc</span>
-                </span>
-                {activeStatusExam.accepting === false ? <Check className="h-3.5 w-3.5" /> : null}
-              </button>
+              {([
+                ["scheduled", "Chưa mở", "text-[#B45309] hover:bg-[#FFFBEB]", Clock],
+                ["open", "Đang mở", "text-[#15803D] hover:bg-[#ECFDF5]", Unlock],
+                ["closed", "Kết thúc", "text-[#B91C1C] hover:bg-[#FEF2F2]", Lock],
+              ] as const).map(([value, label, tone, Icon]) => {
+                const selected = examPhase(activeStatusExam, nowStamp || undefined) === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => applyExamStatus(activeStatusExam, value)}
+                    className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold ${tone}`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{label}</span>
+                    </span>
+                    {selected ? <Check className="h-3.5 w-3.5" /> : null}
+                  </button>
+                );
+              })}
             </div>
           ) : null}
 
@@ -1025,14 +1912,14 @@ export function GradePanel({
                 className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[#334155] hover:bg-[#F8FAFC] hover:text-[#2563EB]"
               >
                 <Settings2 className="h-3.5 w-3.5" />
-                <span>Sửa phiếu</span>
+                <span>Sửa đề</span>
               </button>
 
               <div className="my-1 border-t border-[#F1F5F9]" />
 
               {confirmDeleteId === activeMenuExam.id ? (
                 <div className="space-y-1.5 rounded-lg bg-[#FEF2F2] p-2">
-                  <p className="text-[11px] font-semibold text-[#991B1B]">Xóa phiếu này?</p>
+                  <p className="text-[11px] font-semibold text-[#991B1B]">Xóa đề này?</p>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -1057,7 +1944,7 @@ export function GradePanel({
                   className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[#DC2626] hover:bg-[#FEF2F2]"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span>Xóa phiếu</span>
+                  <span>Xóa đề</span>
                 </button>
               )}
             </div>
@@ -1072,9 +1959,11 @@ export function GradePanel({
           className="fixed right-4 bottom-4 z-50 flex items-center gap-3 rounded-xl border border-[#1E293B] bg-[#0F172A] px-3.5 py-2.5 text-xs text-white shadow-lg"
         >
           <span className="max-w-[260px] truncate font-medium">
-            {statusToast.nextAccepting
-              ? `Đã mở lại phiếu "${statusToast.title}"`
-              : `Đã kết thúc phiếu "${statusToast.title}"`}
+            {statusToast.next === "open"
+              ? `Đã mở phiếu "${statusToast.title}"`
+              : statusToast.next === "scheduled"
+                ? `Đã chuyển phiếu "${statusToast.title}" sang chưa mở`
+                : `Đã kết thúc phiếu "${statusToast.title}"`}
           </span>
           <button
             type="button"
@@ -1095,6 +1984,26 @@ export function GradePanel({
         </div>
       ) : null}
 
+      {errorToast ? (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className={`fixed right-4 z-50 flex items-center gap-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-semibold text-[#991B1B] shadow-lg ${
+            statusToast ? "bottom-16" : "bottom-4"
+          }`}
+        >
+          <span className="max-w-[300px]">{errorToast}</span>
+          <button
+            type="button"
+            aria-label="Đóng cảnh báo"
+            onClick={() => setErrorToast(null)}
+            className="cursor-pointer text-[#DC2626] hover:text-[#991B1B]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
       {viewMode === "grading" && !exam ? (
         <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white px-4 py-10 text-center">
           <p className="font-heading text-sm font-bold text-[#0F172A]">Chưa có phiếu trả lời</p>
@@ -1105,9 +2014,20 @@ export function GradePanel({
         <div className="flex flex-col gap-3 rounded-xl border border-[#E2E8F0] bg-white p-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="font-heading truncate text-base font-extrabold text-[#0F172A]">
-                {exam.title}
-              </h3>
+              <MenuSelect
+                ariaLabel="Bài kiểm tra"
+                searchable
+                searchPlaceholder="Tìm bài kiểm tra"
+                className="w-72 max-w-[80vw]"
+                value={exam.id}
+                onChange={handleSelectExam}
+                options={visibleExams.map((item) => ({
+                  value: item.id,
+                  label: item.title,
+                  hint: formatViDate(item.date),
+                  search: item.title,
+                }))}
+              />
               <span className="rounded-lg bg-[#F1F5F9] px-2 py-0.5 text-xs font-semibold text-[#475569]">
                 {formatViDate(exam.date)}
               </span>
@@ -1131,31 +2051,51 @@ export function GradePanel({
             ) : null}
           </div>
 
-          <button
-            type="button"
-            aria-pressed={exam.reveal === true}
-            onClick={() => onExamAccess(exam.id, { reveal: exam.reveal !== true })}
-            className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
-              exam.reveal
-                ? "border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]"
-                : "border-[#E2E8F0] bg-white text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]"
-            }`}
-          >
-            {exam.reveal ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            {exam.reveal ? "Đang cho xem đáp án" : "Cho xem đáp án"}
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {exam.examFileUrl ? (
+              <button
+                type="button"
+                onClick={() => setExamViewerOpen(true)}
+                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs font-semibold text-[#334155] transition hover:border-[#2563EB] hover:text-[#2563EB]"
+              >
+                <FileText className="h-3.5 w-3.5 text-[#2563EB]" />
+                Xem đề
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              aria-pressed={exam.reveal === true}
+              onClick={() => onExamAccess(exam.id, { reveal: exam.reveal !== true })}
+              className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+                exam.reveal
+                  ? "border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]"
+                  : "border-[#E2E8F0] bg-white text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]"
+              }`}
+            >
+              {exam.reveal ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              {exam.reveal ? "Đang cho xem đáp án" : "Cho xem đáp án"}
+            </button>
+          </div>
         </div>
       ) : null}
 
       {viewMode === "grading" && exam && paper ? (
         <>
-          <div className="grid gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(18rem,1fr)]">
+          <div className="grid gap-3 lg:grid-cols-2">
             <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="font-heading text-sm font-bold text-[#0F172A]">Phổ điểm</h3>
-                <span className="text-xs font-semibold text-[#64748B] tabular-nums">
-                  {totals.length}/{students.length} HS
-                </span>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#64748B] tabular-nums">
+                  <span>
+                    {totals.length}/{students.length} HS
+                  </span>
+                  {pendingEssayCount > 0 ? (
+                    <span className="rounded-md bg-[#FFFBEB] px-1.5 py-0.5 text-[11px] font-bold text-[#B45309]">
+                      {pendingEssayCount} chờ chấm
+                    </span>
+                  ) : null}
+                </div>
               </div>
               <ScorePieChart
                 bands={counts}
@@ -1165,32 +2105,11 @@ export function GradePanel({
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 lg:grid-cols-1">
-              <ScoreStat
-                icon={Calculator}
-                iconBg="#EFF6FF"
-                iconColor="#2563EB"
-                label="Điểm trung bình"
-                value={totals.length ? formatScore(average) : "—"}
-                tone="#2563EB"
-              />
-              <ScoreStat
-                icon={Trophy}
-                iconBg="#FEF3C7"
-                iconColor="#B45309"
-                label="Điểm cao nhất"
-                value={totals.length ? formatScore(highest) : "—"}
-                tone="#B45309"
-              />
-              <ScoreStat
-                icon={Target}
-                iconBg="#DCFCE7"
-                iconColor="#15803D"
-                label="Tỷ lệ đạt từ 8.0đ"
-                value={totals.length ? `${rate}%` : "—"}
-                tone="#15803D"
-              />
-            </div>
+            <QuestionErrorCard
+              items={questionErrorStats.items}
+              hasDetailedData={questionErrorStats.hasDetailedData}
+              gradedCount={questionErrorStats.gradedCount}
+            />
           </div>
 
           <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
@@ -1231,7 +2150,7 @@ export function GradePanel({
                       </td>
 
                       <td className="px-3 py-2.5 text-xs font-bold tabular-nums">
-                        {row.submitted && row.rank ? (
+                        {row.submitted && !row.essayPending && row.rank ? (
                           <span
                             className={`inline-flex h-6 min-w-6 items-center justify-center rounded-md px-1.5 ${
                               row.rank === 1
@@ -1316,9 +2235,15 @@ export function GradePanel({
                       ) : null}
 
                       <td className="px-3 py-2.5 font-heading font-bold tabular-nums">
-                        {row.submitted && row.totalScore !== null
-                          ? formatScore(row.totalScore)
-                          : "—"}
+                        {row.submitted && !row.essayPending && row.totalScore !== null ? (
+                          formatScore(row.totalScore)
+                        ) : row.essayPending ? (
+                          <span className="font-sans text-xs font-semibold text-[#B45309]">
+                            Chờ chấm
+                          </span>
+                        ) : (
+                          "—"
+                        )}
                       </td>
 
                       <td className="px-3 py-2.5 text-right">
@@ -1350,7 +2275,7 @@ export function GradePanel({
           }}
           onSave={(next) => {
             onSaveExam(next);
-            setExamId(next.id);
+            handleSelectExam(next.id);
             setCreatorOpen(false);
             setEditingExam(null);
           }}
@@ -1368,61 +2293,74 @@ export function GradePanel({
         />
       ) : null}
 
+      {examViewerOpen && exam && exam.examFileUrl ? (
+        <ExamFileDrawer
+          title={exam.title}
+          fileUrl={exam.examFileUrl}
+          fileName={exam.examFileName}
+          fileType={exam.examFileType}
+          onClose={() => setExamViewerOpen(false)}
+        />
+      ) : null}
+
       {slipId && exam && paper
         ? (() => {
             const currentIndex = rows.findIndex((item) => item.student.id === slipId);
             const activeRow = currentIndex >= 0 ? rows[currentIndex] : rows[0];
             if (!activeRow) return null;
 
+            const maxes = getPartMaxScores(exam);
             const modalQuestions: ReportExam["questions"] = [];
             const modalGrades: ReportSubmission["questionGrades"] = [];
 
-            if (exam.part1.length > 0) {
+            if (exam.part1.length > 0 && maxes.part1 > 0) {
               modalQuestions.push({
                 id: "part1",
                 number: modalQuestions.length + 1,
                 title: "Trắc nghiệm A/B/C/D",
-                maxScore: 3,
+                maxScore: maxes.part1,
                 sampleSolutionText: "",
               });
               modalGrades.push({
                 questionId: "part1",
                 score: activeRow.grade?.part1 ?? 0,
-                maxScore: 3,
+                maxScore: maxes.part1,
                 stepFeedback: "",
               });
             }
-            if (exam.part2.length > 0) {
+            if (exam.part2.length > 0 && maxes.part2 > 0) {
               modalQuestions.push({
                 id: "part2",
                 number: modalQuestions.length + 1,
                 title: "Đúng / Sai",
-                maxScore: 4,
+                maxScore: maxes.part2,
                 sampleSolutionText: "",
               });
               modalGrades.push({
                 questionId: "part2",
                 score: activeRow.grade?.part2 ?? 0,
-                maxScore: 4,
+                maxScore: maxes.part2,
                 stepFeedback: "",
               });
             }
-            if (exam.part3.length > 0) {
+            if (exam.part3.length > 0 && maxes.part3 > 0) {
               modalQuestions.push({
                 id: "part3",
                 number: modalQuestions.length + 1,
                 title: "Trả lời ngắn",
-                maxScore: 3,
+                maxScore: maxes.part3,
                 sampleSolutionText: "",
               });
               modalGrades.push({
                 questionId: "part3",
                 score: activeRow.grade?.part3 ?? 0,
-                maxScore: 3,
+                maxScore: maxes.part3,
                 stepFeedback: "",
               });
             }
             (exam.essay ?? []).forEach((eq, idx) => {
+              const qMax = safeMaxScore(eq.maxScore, 0);
+              if (qMax <= 0) return;
               const existingEssayGrades: QuestionGradeItem[] =
                 activeRow.attempt?.essayGrades ?? activeRow.submission?.questionGrades ?? [];
               const found = existingEssayGrades.find((g) => g.questionId === eq.id);
@@ -1430,13 +2368,13 @@ export function GradePanel({
                 id: eq.id,
                 number: modalQuestions.length + 1,
                 title: `Tự luận câu ${idx + 1}`,
-                maxScore: eq.maxScore,
+                maxScore: qMax,
                 sampleSolutionText: eq.sampleSolutionText ?? "",
               });
               modalGrades.push({
                 questionId: eq.id,
                 score: found?.score ?? 0,
-                maxScore: eq.maxScore,
+                maxScore: qMax,
                 stepFeedback: found?.stepFeedback ?? found?.feedback ?? "",
               });
             });
@@ -1447,6 +2385,7 @@ export function GradePanel({
               title: exam.title,
               date: exam.date,
               questions: modalQuestions,
+              examFileUrl: exam.examFileUrl,
             } as unknown as ReportExam;
 
             const mappedSubmission = {
@@ -1455,7 +2394,9 @@ export function GradePanel({
               studentId: activeRow.student.id,
               studentName: activeRow.student.name,
               totalScore:
-                activeRow.submitted && activeRow.totalScore !== null ? activeRow.totalScore : 0,
+                activeRow.submitted && !activeRow.essayPending && activeRow.totalScore !== null
+                  ? activeRow.totalScore
+                  : 0,
               teacherComment:
                 activeRow.attempt?.comment ??
                 activeRow.submission?.teacherComment ??
@@ -1473,6 +2414,9 @@ export function GradePanel({
               <ScoreReportModal
                 classNameLabel={classTitle(subject, teacher) || classLabel}
                 exam={mappedExam}
+                missed={(activeRow.grade?.questions ?? [])
+                  .filter((item) => !item.correct)
+                  .map((item) => `Phần ${item.section} câu ${item.id}`)}
                 studentName={activeRow.student.name}
                 submission={mappedSubmission}
                 rank={activeRow.rank}
@@ -1491,387 +2435,312 @@ export function GradePanel({
     </section>
   );
 }
+function resolveExamFileType(
+  url: string,
+  fileType?: "pdf" | "image" | "",
+  fileName?: string,
+): "pdf" | "image" | null {
+  if (fileType === "pdf" || fileType === "image") return fileType;
+  if (/^data:image\//i.test(url)) return "image";
+  if (/^data:application\/pdf/i.test(url)) return "pdf";
+  const cleanUrl = url.split(/[?#]/)[0].toLowerCase();
+  const cleanName = (fileName ?? "").trim().toLowerCase();
+  if (
+    /\.(jpe?g|png|webp|heic|heif)$/.test(cleanName) ||
+    /\.(jpe?g|png|webp|heic|heif)$/.test(cleanUrl)
+  ) {
+    return "image";
+  }
+  if (/\.pdf$/.test(cleanName) || /\.pdf$/.test(cleanUrl)) {
+    return "pdf";
+  }
+  return url ? "pdf" : null;
+}
 
-type ScoreBandItem = (typeof bands)[number] & {
-  count: number;
-  percent: number;
-};
-
-function ScorePieChart({
-  bands: items,
-  totalGraded,
-  hoveredBand,
-  onHoverBand,
+function ExamFileViewer({
+  fileUrl,
+  fileName,
+  fileType,
+  onZoomImage,
 }: {
-  bands: ScoreBandItem[];
-  totalGraded: number;
-  hoveredBand: string | null;
-  onHoverBand: (label: string | null) => void;
+  fileUrl: string;
+  fileName?: string;
+  fileType?: "pdf" | "image" | "";
+  onZoomImage?: (src: string) => void;
 }) {
-  const size = 168;
-  const cx = size / 2;
-  const cy = size / 2;
-  const radius = 74;
+  const [rotation, setRotation] = useState(0);
+  const [zoomScale, setZoomScale] = useState(1);
 
-  const slices = useMemo(() => {
-    if (totalGraded <= 0) return [];
-    let currentAngle = -Math.PI / 2;
+  useEffect(() => {
+    setRotation(0);
+    setZoomScale(1);
+  }, [fileUrl]);
 
-    return items
-      .map((item, bandIndex) => ({ ...item, bandIndex }))
-      .filter((item) => item.count > 0)
-      .map((item) => {
-        const fraction = item.count / totalGraded;
-        const sweep = fraction * Math.PI * 2;
-        const startAngle = currentAngle;
-        const endAngle = currentAngle + sweep;
-        const midAngle = startAngle + sweep / 2;
-        currentAngle = endAngle;
+  if (!fileUrl) {
+    return (
+      <div className="flex h-full min-h-[260px] flex-1 items-center justify-center p-6 text-center">
+        <div className="max-w-xs space-y-1.5 rounded-xl border border-dashed border-[#CBD5E1] bg-white px-4 py-6">
+          <FileText className="mx-auto h-6 w-6 text-[#94A3B8]" />
+          <p className="text-xs font-semibold text-[#334155]">Chưa đính kèm file đề</p>
+          <p className="text-[11px] text-[#64748B]">
+            Thầy cô vào Sửa đề để tải PDF hoặc ảnh đề bài.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
-        const isFullCircle = fraction >= 0.9999;
-        const x1 = cx + radius * Math.cos(startAngle);
-        const y1 = cy + radius * Math.sin(startAngle);
-        const x2 = cx + radius * Math.cos(endAngle);
-        const y2 = cy + radius * Math.sin(endAngle);
-        const largeArc = sweep > Math.PI ? 1 : 0;
+  const kind = resolveExamFileType(fileUrl, fileType, fileName);
 
-        const pathData = isFullCircle
-          ? ""
-          : `M ${cx} ${cy} L ${x1.toFixed(3)} ${y1.toFixed(3)} A ${radius} ${radius} 0 ${largeArc} 1 ${x2.toFixed(3)} ${y2.toFixed(3)} Z`;
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-[#F1F5F9]">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3">
+        <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[#334155]">
+          <FileText className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
+          <span className="truncate">{fileName || "File đề bài"}</span>
+        </div>
 
-        const labelRadius = isFullCircle ? 0 : radius * 0.6;
-        const lx = cx + labelRadius * Math.cos(midAngle);
-        const ly = cy + labelRadius * Math.sin(midAngle);
+        <div className="flex shrink-0 items-center gap-1">
+          {kind === "image" ? (
+            <>
+              <button
+                type="button"
+                aria-label="Thu nhỏ ảnh đề"
+                disabled={zoomScale <= 1}
+                onClick={() => setZoomScale((s) => Math.max(1, Number((s - 0.25).toFixed(2))))}
+                className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#334155] hover:bg-[#E2E8F0]/70 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[38px] text-center text-[11px] font-bold text-[#475569] tabular-nums">
+                {Math.round(zoomScale * 100)}%
+              </span>
+              <button
+                type="button"
+                aria-label="Phóng to ảnh đề"
+                disabled={zoomScale >= 2.5}
+                onClick={() => setZoomScale((s) => Math.min(2.5, Number((s + 0.25).toFixed(2))))}
+                className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#334155] hover:bg-[#E2E8F0]/70 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Xoay ảnh đề"
+                onClick={() => setRotation((deg) => (deg + 90) % 360)}
+                className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#334155] hover:bg-[#E2E8F0]/70"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+              </button>
+              {onZoomImage ? (
+                <button
+                  type="button"
+                  aria-label="Mở toàn màn hình ảnh đề"
+                  onClick={() => onZoomImage(fileUrl)}
+                  className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#2563EB] hover:bg-[#EFF6FF]"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+            </>
+          ) : null}
 
-        const popDistance = 5;
-        const tx = isFullCircle ? 0 : Math.cos(midAngle) * popDistance;
-        const ty = isFullCircle ? 0 : Math.sin(midAngle) * popDistance;
+          <a
+            href={fileUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2 text-[11px] font-semibold text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]"
+          >
+            <ExternalLink className="h-3 w-3" />
+            <span className="hidden sm:inline">Mở tab mới</span>
+          </a>
+        </div>
+      </div>
 
-        return {
-          ...item,
-          isFullCircle,
-          pathData,
-          lx,
-          ly,
-          tx,
-          ty,
-        };
-      });
-  }, [items, totalGraded, cx, cy]);
+      {kind === "image" ? (
+        <div className="min-h-0 flex-1 overflow-auto p-3">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={fileUrl}
+            alt={fileName || "Đề bài"}
+            onClick={() => onZoomImage?.(fileUrl)}
+            style={{
+              transform: rotation ? `rotate(${rotation}deg)` : undefined,
+              width: zoomScale > 1 ? `${zoomScale * 100}%` : undefined,
+              maxWidth: zoomScale > 1 ? "none" : "100%",
+            }}
+            className={`mx-auto block origin-center rounded-lg bg-white object-contain shadow-xs transition-transform ${
+              rotation % 180 !== 0 ? "my-10" : ""
+            } ${onZoomImage ? "cursor-zoom-in" : ""}`}
+          />
+        </div>
+      ) : (
+        <iframe
+          src={fileUrl}
+          title={fileName || "Đề bài"}
+          className="h-full min-h-[360px] w-full flex-1 border-0 bg-white"
+        />
+      )}
+    </div>
+  );
+}
+
+function ExamFileDrawer({
+  title,
+  fileUrl,
+  fileName,
+  fileType,
+  onClose,
+}: {
+  title: string;
+  fileUrl: string;
+  fileName?: string;
+  fileType?: "pdf" | "image" | "";
+  onClose: () => void;
+}) {
+  const [zoomImg, setZoomImg] = useState<string | null>(null);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (zoomImg) {
+        setZoomImg(null);
+        return;
+      }
+      onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [zoomImg, onClose]);
 
   return (
     <div
-      className="mt-3 flex flex-col items-center gap-6 sm:flex-row sm:items-center"
-      role="img"
-      aria-label={items.map((band) => `${band.label}: ${band.count} em (${band.percent}%)`).join(", ")}
+      onClick={onClose}
+      className="fixed inset-0 z-40 flex justify-start bg-[#0F172A]/45 backdrop-blur-[1px]"
     >
-      <svg
-        width={size}
-        height={size}
-        viewBox={`0 0 ${size} ${size}`}
-        className="shrink-0 overflow-visible"
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Đề bài ${title}`}
+        onClick={(e) => e.stopPropagation()}
+        className="flex h-full w-full max-w-2xl flex-col border-r border-[#E2E8F0] bg-white shadow-2xl"
       >
-        <defs>
-          {items.map((item, idx) => (
-            <linearGradient
-              key={item.label}
-              id={`pie-grad-${idx}`}
-              x1="0%"
-              y1="0%"
-              x2="100%"
-              y2="100%"
-            >
-              <stop offset="0%" stopColor={item.gradFrom} />
-              <stop offset="100%" stopColor={item.gradTo} />
-            </linearGradient>
-          ))}
-        </defs>
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] px-4">
+          <h3 className="font-heading truncate text-sm font-extrabold text-[#0F172A]">
+            Đề bài · {title}
+          </h3>
+          <button
+            type="button"
+            aria-label="Đóng đề bài"
+            onClick={onClose}
+            className="grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
 
-        {totalGraded <= 0 ? (
-          <g>
-            <circle
-              cx={cx}
-              cy={cy}
-              r={radius}
-              fill="#F8FAFC"
-              stroke="#CBD5E1"
-              strokeWidth={1.5}
-              strokeDasharray="4 4"
-            />
-            <text
-              x={cx}
-              y={cy}
-              textAnchor="middle"
-              dominantBaseline="central"
-              className="fill-[#64748B] text-xs font-semibold"
-            >
-              Chưa có điểm
-            </text>
-          </g>
-        ) : (
-          slices.map((slice) => {
-            const isActive = hoveredBand === slice.label;
-            const isDimmed = hoveredBand !== null && !isActive;
-
-            return (
-              <g
-                key={slice.label}
-                onMouseEnter={() => onHoverBand(slice.label)}
-                onMouseLeave={() => onHoverBand(null)}
-                style={{
-                  transform: isActive
-                    ? `translate(${slice.tx.toFixed(2)}px, ${slice.ty.toFixed(2)}px)`
-                    : "translate(0px, 0px)",
-                  opacity: isDimmed ? 0.72 : 1,
-                  transition: "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease",
-                }}
-                className="cursor-pointer"
-              >
-                {slice.isFullCircle ? (
-                  <circle
-                    cx={cx}
-                    cy={cy}
-                    r={radius}
-                    fill={`url(#pie-grad-${slice.bandIndex})`}
-                    stroke="#FFFFFF"
-                    strokeWidth={2}
-                  />
-                ) : (
-                  <path
-                    d={slice.pathData}
-                    fill={`url(#pie-grad-${slice.bandIndex})`}
-                    stroke="#FFFFFF"
-                    strokeWidth={2}
-                    strokeLinejoin="round"
-                  />
-                )}
-
-                {slice.percent >= 8 ? (
-                  <text
-                    x={slice.lx}
-                    y={slice.ly}
-                    textAnchor="middle"
-                    dominantBaseline="central"
-                    className="pointer-events-none fill-white font-heading text-[11.5px] font-extrabold select-none"
-                  >
-                    {slice.percent}%
-                  </text>
-                ) : null}
-              </g>
-            );
-          })
-        )}
-      </svg>
-
-      <div className="w-full flex-1 space-y-1.5">
-        {items.map((band) => {
-          const isActive = hoveredBand === band.label;
-          return (
-            <div
-              key={band.label}
-              onMouseEnter={() => onHoverBand(band.label)}
-              onMouseLeave={() => onHoverBand(null)}
-              className={`flex cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs transition ${
-                isActive ? "bg-[#F1F5F9]" : "hover:bg-[#F8FAFC]"
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: band.color }}
-                />
-                <span className="font-semibold text-[#334155]">{band.label}</span>
-              </div>
-
-              <span className="font-heading font-bold text-[#0F172A] tabular-nums">
-                {band.count} <span className="font-medium text-[#64748B]">HS</span>
-              </span>
-            </div>
-          );
-        })}
+        <ExamFileViewer
+          fileUrl={fileUrl}
+          fileName={fileName}
+          fileType={fileType}
+          onZoomImage={setZoomImg}
+        />
       </div>
-    </div>
-  );
-}
 
-function paperOf(exam: StoredExam): Exam {
-  return {
-    title: exam.title,
-    part1: exam.part1.map((answer, index) => ({ id: index + 1, answer, solution: `Đáp án ${answer}.` })),
-    part2: exam.part2.map((answers, index) => ({
-      id: exam.part1.length + index + 1,
-      answers,
-      solution: "Đối chiếu 4 ý a b c d.",
-    })),
-    part3: exam.part3.map((answer, index) => ({
-      id: exam.part1.length + exam.part2.length + index + 1,
-      answer,
-      solution: `Đáp án ${answer}.`,
-    })),
-  };
-}
-
-function scoreAttempt(attempt: DemoAttempt, paper: Exam): GradeResult {
-  if (attempt.manual) {
-    const part1 = clamp(attempt.manual.part1, 3);
-    const part2 = clamp(attempt.manual.part2, 4);
-    const part3 = clamp(attempt.manual.part3, 3);
-    return { part1, part2, part3, total: clamp(part1 + part2 + part3, 10), questions: [] };
-  }
-  return gradeSheet(fitSheet(attempt, paper), paper);
-}
-
-function fitSheet(attempt: DemoAttempt, paper: Exam): SheetAnswers {
-  return {
-    part1: paper.part1.map((_, index) => attempt.part1[index] ?? null),
-    part2: paper.part2.map((_, index) => {
-      const row = attempt.part2[index] ?? [];
-      return [row[0] ?? null, row[1] ?? null, row[2] ?? null, row[3] ?? null];
-    }),
-    part3: paper.part3.map((_, index) => attempt.part3[index] ?? ""),
-  };
-}
-
-function blankSheet(paper: Exam): SheetAnswers {
-  return {
-    part1: paper.part1.map(() => null),
-    part2: paper.part2.map(() => [null, null, null, null]),
-    part3: paper.part3.map(() => ""),
-  };
-}
-
-function withManual(
-  exam: StoredExam,
-  student: StoredStudent,
-  attempt: AttemptWithEssay | null,
-  grade: GradeResult | null,
-  part: keyof ManualScore,
-  value: number,
-  paper: Exam,
-): DemoAttempt {
-  const base = grade ?? { part1: 0, part2: 0, part3: 0, total: 0, questions: [] };
-  const sheet = attempt ? fitSheet(attempt, paper) : blankSheet(paper);
-  const nextAttempt: AttemptWithEssay = {
-    id: attempt?.id ?? `${exam.id}:${student.id}`,
-    classId: exam.classId,
-    examId: exam.id,
-    studentId: student.id,
-    studentName: student.name,
-    source: "live",
-    comment: attempt?.comment,
-    manual: { part1: base.part1, part2: base.part2, part3: base.part3, [part]: value },
-    ...sheet,
-    ...(attempt?.essayScore !== undefined ? { essayScore: attempt.essayScore } : {}),
-    ...(attempt?.essayGrades ? { essayGrades: attempt.essayGrades } : {}),
-    ...(attempt?.essayAnswers ? { essayAnswers: attempt.essayAnswers } : {}),
-  };
-  return nextAttempt as DemoAttempt;
-}
-
-function withComment(
-  exam: StoredExam,
-  student: StoredStudent,
-  attempt: AttemptWithEssay | null,
-  paper: Exam,
-  comment: string,
-): DemoAttempt {
-  const sheet = attempt ? fitSheet(attempt, paper) : blankSheet(paper);
-  const nextAttempt: AttemptWithEssay = {
-    id: attempt?.id ?? `${exam.id}:${student.id}`,
-    classId: exam.classId,
-    examId: exam.id,
-    studentId: student.id,
-    studentName: student.name,
-    source: attempt?.source ?? "live",
-    comment,
-    manual: attempt?.manual ?? null,
-    ...sheet,
-    ...(attempt?.essayScore !== undefined ? { essayScore: attempt.essayScore } : {}),
-    ...(attempt?.essayGrades ? { essayGrades: attempt.essayGrades } : {}),
-    ...(attempt?.essayAnswers ? { essayAnswers: attempt.essayAnswers } : {}),
-  };
-  return nextAttempt as DemoAttempt;
-}
-
-function clamp(value: number, max: number) {
-  return Math.round(Math.min(max, Math.max(0, value)) * 100) / 100;
-}
-
-function formatViDate(iso: string) {
-  const [year, month, day] = iso.split("-");
-  if (!year || !month || !day) return iso;
-  return `${day}/${month}/${year}`;
-}
-
-function ScoreStat({
-  icon: Icon,
-  iconBg,
-  iconColor,
-  label,
-  value,
-  tone,
-}: {
-  icon: typeof Calculator;
-  iconBg: string;
-  iconColor: string;
-  label: string;
-  value: string;
-  tone: string;
-}) {
-  return (
-    <div className="flex flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2.5 lg:flex-row lg:items-center">
-      <div className="flex items-center gap-2.5">
-        <span
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg"
-          style={{ backgroundColor: iconBg, color: iconColor }}
+      {zoomImg ? (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            setZoomImg(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/85 p-4"
         >
-          <Icon className="h-4 w-4" />
-        </span>
-        <p className="text-xs font-semibold text-[#475569]">{label}</p>
-      </div>
-      <p
-        className="mt-1.5 font-heading text-xl font-extrabold tracking-tight tabular-nums lg:mt-0"
-        style={{ color: tone }}
-      >
-        {value}
-      </p>
+          <button
+            type="button"
+            aria-label="Đóng ảnh phóng to"
+            onClick={() => setZoomImg(null)}
+            className="fixed top-4 right-4 grid h-10 w-10 cursor-pointer place-items-center rounded-full bg-white text-[#0F172A]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={zoomImg}
+            alt="Phóng to đề bài"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] max-w-full rounded-xl bg-white object-contain"
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function PartField({
-  value,
-  max,
-  onCommit,
-}: {
-  value: number | null;
-  max: number;
-  onCommit: (value: number) => void;
-}) {
-  const [text, setText] = useState(value == null ? "" : formatScore(value));
-  function commit(raw: string) {
-    const parsed = Number(raw.replace(/\s/g, "").replace(",", "."));
-    if (!raw.trim() || !Number.isFinite(parsed)) {
-      setText(value == null ? "" : formatScore(value));
-      return;
-    }
-    const next = clamp(parsed, max);
-    setText(formatScore(next));
-    onCommit(next);
+type EssayDraftState = {
+  key: string;
+  scores: Record<string, string>;
+  feedbacks: Record<string, string>;
+  needsReviewMap: Record<string, boolean>;
+  comment: string;
+  aiError: string;
+  saveError: string;
+  rotations: Record<string, number>;
+};
+
+function getExistingEssayGrades(row: GradedRow | null): QuestionGradeItem[] {
+  if (!row) return [];
+  if (row.attempt?.essayGrades && row.attempt.essayGrades.length > 0) {
+    return row.attempt.essayGrades;
   }
-  return (
-    <input
-      value={text}
-      inputMode="decimal"
-      aria-label={`Điểm tối đa ${max}`}
-      onChange={(event) => setText(event.target.value)}
-      onBlur={(event) => commit(event.currentTarget.value)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") commit(event.currentTarget.value);
-      }}
-      className="h-8 w-16 rounded-xl border border-[#E2E8F0] px-2 text-sm"
-    />
+  return row.submission?.questionGrades ?? [];
+}
+
+function extractEssayAnswerContent(row: GradedRow, questionId: string) {
+  const attemptAns = row.attempt?.essayAnswers?.find((item) => item.questionId === questionId);
+  const subAns = row.submission?.answers?.find(
+    (item: StudentAnswer) => item.questionId === questionId,
+  ) as (StudentAnswer & { answerImages?: string[] }) | undefined;
+
+  const rawPhotos =
+    attemptAns?.answerImages ??
+    subAns?.answerImages ??
+    (attemptAns?.answerImage
+      ? [attemptAns.answerImage]
+      : subAns?.answerImage
+        ? [subAns.answerImage]
+        : []);
+
+  const photos = rawPhotos.filter(
+    (src): src is string => typeof src === "string" && src.trim().length > 0,
   );
+  const answerText = (attemptAns?.answerText || subAns?.answerText || "").trim();
+
+  return { answerText, photos };
+}
+
+function buildInitialEssayDraft(
+  key: string,
+  row: GradedRow | null,
+  essayQuestions: EssayQuestionItem[],
+): EssayDraftState {
+  const existingGrades = getExistingEssayGrades(row);
+  const scores: Record<string, string> = {};
+  const feedbacks: Record<string, string> = {};
+  essayQuestions.forEach((eq) => {
+    const found = existingGrades.find((g) => g.questionId === eq.id);
+    scores[eq.id] = found && Number.isFinite(found.score) ? formatScore(found.score) : "";
+    feedbacks[eq.id] = found?.stepFeedback ?? found?.feedback ?? "";
+  });
+  return {
+    key,
+    scores,
+    feedbacks,
+    needsReviewMap: {},
+    comment: row?.attempt?.comment ?? row?.submission?.teacherComment ?? "",
+    aiError: "",
+    saveError: "",
+    rotations: {},
+  };
 }
 
 function EssayGradingDrawer({
@@ -1893,80 +2762,313 @@ function EssayGradingDrawer({
     totalEssay: number,
     comment: string,
     goNext: boolean,
-  ) => void;
+  ) => string | null | void;
 }) {
   const row = rows.find((item) => item.student.id === studentId) ?? null;
-  const essayQuestions = exam.essay ?? [];
+  const essayQuestions = useMemo(() => exam.essay ?? [], [exam.essay]);
+  const examFileUrl = exam.examFileUrl ?? "";
+  const hasExamFile = Boolean(examFileUrl);
+  const hasAnySample = essayQuestions.some(
+    (eq) =>
+      Boolean(eq.sampleSolutionText?.trim()) || (eq.sampleSolutionImages?.length ?? 0) > 0,
+  );
+  const studentKey = row ? `${exam.id}:${row.student.id}` : "";
 
-  const [scores, setScores] = useState<Record<string, string>>({});
-  const [comment, setComment] = useState("");
-  const [rotations, setRotations] = useState<Record<string, number>>({});
-  const [showSampleIds, setShowSampleIds] = useState<Record<string, boolean>>({});
+  const [draft, setDraft] = useState<EssayDraftState>(() =>
+    buildInitialEssayDraft(studentKey, row, essayQuestions),
+  );
+  const [aiBusy, setAiBusy] = useState(false);
   const [zoomImg, setZoomImg] = useState<string | null>(null);
 
+  const [leftTab, setLeftTab] = useState<"exam" | "sample">(() =>
+    hasExamFile ? "exam" : "sample",
+  );
+  const [mobileTab, setMobileTab] = useState<"exam" | "sample" | "work">("work");
+  const [activeQuestionId, setActiveQuestionId] = useState<string>(
+    () => essayQuestions[0]?.id ?? "",
+  );
+
+  const loadedExamRef = useRef(exam.id);
+  const activeStudentKeyRef = useRef(studentKey);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const sampleRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  activeStudentKeyRef.current = studentKey;
+
   useEffect(() => {
-    if (!row) return;
-    const existingGrades: QuestionGradeItem[] =
-      row.attempt?.essayGrades ?? row.submission?.questionGrades ?? [];
-    const nextScores: Record<string, string> = {};
-    essayQuestions.forEach((eq) => {
-      const found = existingGrades.find((g) => g.questionId === eq.id);
-      nextScores[eq.id] = found ? formatScore(found.score) : "";
-    });
-    setScores(nextScores);
-    setComment(row.attempt?.comment ?? row.submission?.teacherComment ?? "");
-    setRotations({});
-    setShowSampleIds({});
-  }, [row, essayQuestions]);
+    if (loadedExamRef.current === exam.id) return;
+    loadedExamRef.current = exam.id;
+    setLeftTab(hasExamFile ? "exam" : "sample");
+    setMobileTab("work");
+    setActiveQuestionId(essayQuestions[0]?.id ?? "");
+  }, [exam.id, hasExamFile, essayQuestions]);
+
+  useEffect(() => {
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+      aiAbortRef.current = null;
+    }
+    setAiBusy(false);
+    setZoomImg(null);
+    setDraft(buildInitialEssayDraft(studentKey, row, essayQuestions));
+    // Chỉ reset khi chuyển sang học sinh hoặc đề khác
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [studentKey]);
+
+  useEffect(() => {
+    return () => {
+      if (aiAbortRef.current) {
+        aiAbortRef.current.abort();
+        aiAbortRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (zoomImg) {
+        setZoomImg(null);
+        return;
+      }
+      onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [zoomImg, onClose]);
 
   if (!row) return null;
 
+  const view =
+    draft.key === studentKey ? draft : buildInitialEssayDraft(studentKey, row, essayQuestions);
+  const existingGrades = getExistingEssayGrades(row);
+
+  function updateDraft(updater: (base: EssayDraftState) => EssayDraftState) {
+    const keyAtUpdate = studentKey;
+    const rowAtUpdate = row;
+    setDraft((prev) => {
+      const base =
+        prev.key === keyAtUpdate
+          ? prev
+          : buildInitialEssayDraft(keyAtUpdate, rowAtUpdate, essayQuestions);
+      return updater(base);
+    });
+  }
+
   const hasObj = exam.part1.length > 0 || exam.part2.length > 0 || exam.part3.length > 0;
-  const essayMaxSum = essayQuestions.reduce((s, q) => s + (Number(q.maxScore) || 0), 0);
+  const objMax = hasObj ? getPartMaxScores(exam).total : 0;
+  const essayMaxSum = essayQuestions.reduce((s, q) => s + safeMaxScore(q.maxScore, 0), 0);
 
   const liveEssayTotal = essayQuestions.reduce((sum, eq) => {
-    const raw = (scores[eq.id] ?? "").replace(",", ".").trim();
+    const raw = (view.scores[eq.id] ?? "").replace(/\s/g, "").replace(",", ".");
     const num = Number(raw);
     if (raw === "" || !Number.isFinite(num) || num < 0) return sum;
-    return sum + Math.min(num, Number(eq.maxScore) || 10);
+    return sum + Math.min(num, safeMaxScore(eq.maxScore, 10));
   }, 0);
 
   const objTotal = row.grade?.total ?? 0;
-  const liveOverallTotal = clamp(objTotal + liveEssayTotal, 10);
+  const overallMax = objMax + essayMaxSum;
+  const liveOverallTotal = clamp(objTotal + liveEssayTotal, overallMax > 0 ? overallMax : 10);
+
+  function focusSample(questionId: string) {
+    setActiveQuestionId(questionId);
+    setLeftTab("sample");
+    setMobileTab("sample");
+    window.requestAnimationFrame(() => {
+      sampleRefs.current[questionId]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
+
+  function clearNeedsReview(questionId: string) {
+    updateDraft((base) => {
+      if (!base.needsReviewMap[questionId]) return base;
+      const next = { ...base.needsReviewMap };
+      delete next[questionId];
+      return { ...base, needsReviewMap: next };
+    });
+  }
+
+  async function handleSuggestWithAi() {
+    if (!row || aiBusy || essayQuestions.length === 0) return;
+
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    const requestKey = studentKey;
+    const fallbackDraft = buildInitialEssayDraft(requestKey, row, essayQuestions);
+
+    setAiBusy(true);
+    updateDraft((base) => ({ ...base, aiError: "" }));
+
+    const answers = essayQuestions.map((eq) => {
+      const { answerText, photos } = extractEssayAnswerContent(row, eq.id);
+      return {
+        questionId: eq.id,
+        answerText,
+        answerImages: photos.slice(0, 4),
+      };
+    });
+
+    try {
+      const response = await fetch("/api/ai/grade-essay", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          questions: essayQuestions.map((eq) => ({
+            id: eq.id,
+            maxScore: safeMaxScore(eq.maxScore, 10),
+            sampleSolutionText: eq.sampleSolutionText,
+            sampleSolutionImages: eq.sampleSolutionImages,
+          })),
+          answers,
+        }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        overallComment?: string;
+        questionGrades?: Array<{
+          questionId: string;
+          score: number;
+          stepFeedback: string;
+          needsReview?: boolean;
+        }>;
+      };
+
+      if (controller.signal.aborted || activeStudentKeyRef.current !== requestKey) {
+        return;
+      }
+
+      if (!response.ok || !Array.isArray(data.questionGrades)) {
+        setDraft((prev) => {
+          if (prev.key !== requestKey) return prev;
+          return { ...prev, aiError: data.error || "Chưa chấm được." };
+        });
+        return;
+      }
+
+      const gradeList = data.questionGrades;
+      setDraft((prev) => {
+        if (activeStudentKeyRef.current !== requestKey) return prev;
+        const base = prev.key === requestKey ? prev : fallbackDraft;
+        const nextNeedsReview = { ...base.needsReviewMap };
+        const nextScores = { ...base.scores };
+        const nextFeedbacks = { ...base.feedbacks };
+
+        gradeList.forEach((item) => {
+          const matchedEq = essayQuestions.find((eq) => eq.id === item.questionId);
+          if (!matchedEq) return;
+          if (item.needsReview) {
+            nextNeedsReview[item.questionId] = true;
+            nextScores[item.questionId] = "";
+          } else {
+            delete nextNeedsReview[item.questionId];
+            const numericScore = Number(item.score);
+            const clampedScore = Number.isFinite(numericScore)
+              ? clamp(numericScore, safeMaxScore(matchedEq.maxScore, 10))
+              : 0;
+            nextScores[item.questionId] = formatScore(clampedScore);
+          }
+          if (typeof item.stepFeedback === "string") {
+            nextFeedbacks[item.questionId] = item.stepFeedback;
+          }
+        });
+
+        const nextComment =
+          !base.comment.trim() && typeof data.overallComment === "string"
+            ? data.overallComment
+            : base.comment;
+
+        return {
+          ...base,
+          needsReviewMap: nextNeedsReview,
+          scores: nextScores,
+          feedbacks: nextFeedbacks,
+          comment: nextComment,
+          aiError: "",
+        };
+      });
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        activeStudentKeyRef.current !== requestKey
+      ) {
+        return;
+      }
+      setDraft((prev) => {
+        if (prev.key !== requestKey) return prev;
+        return { ...prev, aiError: "Chưa chấm được." };
+      });
+    } finally {
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+        if (activeStudentKeyRef.current === requestKey) {
+          setAiBusy(false);
+        }
+      }
+    }
+  }
 
   function commit(goNext: boolean) {
     if (!row) return;
-    const existingGrades: QuestionGradeItem[] =
-      row.attempt?.essayGrades ?? row.submission?.questionGrades ?? [];
+
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+      aiAbortRef.current = null;
+      setAiBusy(false);
+    }
+
     const questionGrades: QuestionGradeItem[] = essayQuestions.map((eq) => {
-      const raw = (scores[eq.id] ?? "").replace(",", ".").trim();
+      const qMax = safeMaxScore(eq.maxScore, 10);
+      const raw = (view.scores[eq.id] ?? "").replace(/\s/g, "").replace(",", ".");
       const num = Number(raw);
       const valid = raw !== "" && Number.isFinite(num) && num >= 0 ? num : 0;
-      const clamped = Math.min(valid, Number(eq.maxScore) || 10);
+      const clamped = clamp(valid, qMax);
       const foundPrev = existingGrades.find((g) => g.questionId === eq.id);
-      const prevFeedback = foundPrev?.stepFeedback ?? foundPrev?.feedback ?? "";
+      const prevFeedback =
+        view.feedbacks[eq.id] ?? foundPrev?.stepFeedback ?? foundPrev?.feedback ?? "";
       return {
         questionId: eq.id,
-        score: Math.round(clamped * 100) / 100,
-        maxScore: eq.maxScore,
+        score: clamped,
+        maxScore: qMax,
         stepFeedback: prevFeedback,
       };
     });
+
     const totalEssay =
       Math.round(questionGrades.reduce((s, item) => s + item.score, 0) * 100) / 100;
-    onSaveGrade(row.student, questionGrades, totalEssay, comment.trim(), goNext);
+    const saveError = onSaveGrade(
+      row.student,
+      questionGrades,
+      totalEssay,
+      view.comment.trim(),
+      goNext,
+    );
+
+    if (typeof saveError === "string" && saveError.trim()) {
+      updateDraft((base) => ({ ...base, saveError }));
+    } else {
+      updateDraft((base) => (base.saveError ? { ...base, saveError: "" } : base));
+    }
   }
 
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-40 flex justify-end bg-[#0F172A]/45 backdrop-blur-[1px]"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#0F172A]/50 p-0 backdrop-blur-[1px] lg:p-3"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Chấm tự luận ${row.student.name}`}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-xl flex-col border-l border-[#E2E8F0] bg-white shadow-2xl"
+        className="flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl lg:h-[96vh] lg:max-w-[1440px] lg:rounded-2xl lg:border lg:border-[#CBD5E1]"
       >
-        <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] px-4 py-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h3 className="font-heading truncate text-base font-extrabold text-[#0F172A]">
@@ -1975,8 +3077,11 @@ function EssayGradingDrawer({
               <span className="shrink-0 rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-semibold text-[#475569]">
                 {classLabel}
               </span>
+              <span className="hidden truncate text-xs text-[#94A3B8] sm:inline">
+                · {exam.title}
+              </span>
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs tabular-nums">
+            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs tabular-nums">
               {hasObj ? (
                 <span className="text-[#64748B]">
                   TN: <strong className="text-[#0F172A]">{formatScore(objTotal)}</strong>
@@ -2004,216 +3109,435 @@ function EssayGradingDrawer({
           </button>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto p-4">
-          {essayQuestions.map((eq, qIdx) => {
-            const attemptAns = row.attempt?.essayAnswers?.find((a) => a.questionId === eq.id);
-            const subAns = row.submission?.answers?.find(
-              (a: StudentAnswer) => a.questionId === eq.id,
-            ) as (StudentAnswer & { answerImages?: string[] }) | undefined;
-
-            const existingGrades: QuestionGradeItem[] =
-              row.submission?.questionGrades ?? row.attempt?.essayGrades ?? [];
-            const aiGrade = existingGrades.find((g) => g.questionId === eq.id);
-            const aiFeedbackText = aiGrade?.stepFeedback ?? aiGrade?.feedback ?? "";
-
-            const photos =
-              attemptAns?.answerImages ??
-              subAns?.answerImages ??
-              (attemptAns?.answerImage
-                ? [attemptAns.answerImage]
-                : subAns?.answerImage
-                  ? [subAns.answerImage]
-                  : []);
-
-            const hasSample =
-              Boolean(eq.sampleSolutionText?.trim()) ||
-              (eq.sampleSolutionImages?.length ?? 0) > 0;
-            const sampleOpen = Boolean(showSampleIds[eq.id]);
-
-            return (
-              <div
-                key={eq.id}
-                className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-white p-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-heading text-sm font-extrabold text-[#0F172A]">
-                      Câu {qIdx + 1}
-                    </span>
-
-                    {aiGrade ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-[#A5F3FC] bg-[#ECFEFF] px-1.5 py-0.5 text-[11px] font-bold text-[#0E7490] tabular-nums">
-                        <Sparkles className="h-3 w-3 text-[#06B6D4]" />
-                        AI: {formatScore(aiGrade.score)}đ
-                      </span>
-                    ) : null}
-
-                    {hasSample ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setShowSampleIds((prev) => ({ ...prev, [eq.id]: !prev[eq.id] }))
-                        }
-                        className="cursor-pointer rounded-md border border-[#E2E8F0] px-2 py-0.5 text-[11px] font-semibold text-[#475569] hover:border-[#2563EB] hover:text-[#2563EB]"
-                      >
-                        {sampleOpen ? "Ẩn đáp án" : "Đáp án mẫu"}
-                      </button>
-                    ) : null}
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setScores((prev) => ({
-                          ...prev,
-                          [eq.id]: formatScore(eq.maxScore),
-                        }))
-                      }
-                      className="h-8 cursor-pointer rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 text-xs font-semibold text-[#334155] tabular-nums hover:border-[#2563EB] hover:text-[#2563EB]"
-                    >
-                      {formatScore(eq.maxScore)}đ
-                    </button>
-
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      aria-label={`Điểm Câu ${qIdx + 1}`}
-                      value={scores[eq.id] ?? ""}
-                      onChange={(e) =>
-                        setScores((prev) => ({ ...prev, [eq.id]: e.target.value }))
-                      }
-                      placeholder="0"
-                      className="font-heading h-8 w-16 rounded-lg border border-[#2563EB] bg-white px-2 text-center text-sm font-extrabold text-[#0F172A] tabular-nums outline-none"
-                    />
-                    <span className="text-xs font-semibold text-[#64748B] tabular-nums">
-                      / {formatScore(eq.maxScore)}
-                    </span>
-                  </div>
-                </div>
-
-                {aiFeedbackText ? (
-                  <p className="rounded-lg bg-[#F8FAFC] px-2.5 py-1.5 text-xs text-[#334155]">
-                    {aiFeedbackText}
-                  </p>
-                ) : null}
-
-                {sampleOpen ? (
-                  <div className="space-y-2 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF]/40 p-2.5 text-xs text-[#334155]">
-                    {eq.sampleSolutionText ? (
-                      <p className="whitespace-pre-line leading-relaxed">{eq.sampleSolutionText}</p>
-                    ) : null}
-                    {eq.sampleSolutionImages && eq.sampleSolutionImages.length > 0 ? (
-                      <div className="flex flex-wrap gap-2">
-                        {eq.sampleSolutionImages.map((src, idx) => (
-                          /* eslint-disable-next-line @next/next/no-img-element */
-                          <img
-                            key={idx}
-                            src={src}
-                            alt={`Đáp án mẫu ${idx + 1}`}
-                            onClick={() => setZoomImg(src)}
-                            className="h-24 cursor-pointer rounded-lg border border-[#E2E8F0] bg-white object-contain"
-                          />
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {photos.length === 0 ? (
-                  <div className="flex items-center gap-2 rounded-lg bg-[#F8FAFC] px-3 py-2 text-xs text-[#94A3B8]">
-                    <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-                    <span>Chưa có ảnh bài làm</span>
-                  </div>
-                ) : (
-                  <div
-                    className={`grid gap-2 ${
-                      photos.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
-                    }`}
-                  >
-                    {photos.map((src, imgIdx) => {
-                      const rotKey = `${eq.id}-${imgIdx}`;
-                      const deg = rotations[rotKey] ?? 0;
-                      return (
-                        <div
-                          key={imgIdx}
-                          className="group relative flex h-56 items-center justify-center overflow-hidden rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]"
-                        >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={src}
-                            alt={`Bài làm câu ${qIdx + 1}`}
-                            onClick={() => setZoomImg(src)}
-                            style={{ transform: `rotate(${deg}deg)` }}
-                            className="max-h-full max-w-full cursor-zoom-in object-contain transition-transform"
-                          />
-                          <div className="absolute top-2 right-2 flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white/95 p-0.5 shadow-xs">
-                            <button
-                              type="button"
-                              aria-label="Xoay ảnh"
-                              onClick={() =>
-                                setRotations((prev) => ({
-                                  ...prev,
-                                  [rotKey]: ((prev[rotKey] ?? 0) + 90) % 360,
-                                }))
-                              }
-                              className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#334155] hover:bg-[#F1F5F9]"
-                            >
-                              <RotateCw className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Phóng to ảnh"
-                              onClick={() => setZoomImg(src)}
-                              className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#2563EB] hover:bg-[#EFF6FF]"
-                            >
-                              <ZoomIn className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          <textarea
-            rows={2}
-            aria-label="Nhận xét"
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            placeholder="Nhận xét..."
-            className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#2563EB]"
-          />
+        {/* Thanh chuyển tab chỉ hiện trên màn hình hẹp */}
+        <div className="grid shrink-0 grid-cols-3 gap-1 border-b border-[#E2E8F0] bg-[#F8FAFC] p-1.5 lg:hidden">
+          {([
+            ["exam", "Đề bài"],
+            ["sample", "Đáp án mẫu"],
+            ["work", "Bài làm"],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => {
+                setMobileTab(key);
+                if (key === "exam" || key === "sample") setLeftTab(key);
+              }}
+              className={`h-8 cursor-pointer rounded-lg text-xs font-semibold transition ${
+                mobileTab === key
+                  ? "bg-[#2563EB] text-white"
+                  : "bg-white text-[#475569] hover:text-[#0F172A]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-9 cursor-pointer rounded-xl border border-[#CBD5E1] bg-white px-3.5 text-xs font-semibold text-[#475569] hover:bg-[#F1F5F9]"
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Cột trái: Đề bài | Đáp án mẫu (luôn giữ PDF mounted để không reload khi chuyển HS) */}
+          <div
+            className={`${
+              mobileTab === "work" ? "hidden lg:flex" : "flex"
+            } h-full min-h-0 flex-1 flex-col border-r border-[#E2E8F0] bg-[#F8FAFC] lg:w-1/2 lg:flex-none`}
           >
-            Đóng
-          </button>
+            <div className="hidden h-10 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 lg:flex">
+              <div className="inline-flex rounded-lg bg-[#F1F5F9] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setLeftTab("exam")}
+                  className={`h-7 cursor-pointer rounded-md px-3 text-xs font-semibold transition ${
+                    leftTab === "exam"
+                      ? "bg-white text-[#2563EB] shadow-xs"
+                      : "text-[#64748B] hover:text-[#0F172A]"
+                  }`}
+                >
+                  Đề bài
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLeftTab("sample")}
+                  className={`h-7 cursor-pointer rounded-md px-3 text-xs font-semibold transition ${
+                    leftTab === "sample"
+                      ? "bg-white text-[#2563EB] shadow-xs"
+                      : "text-[#64748B] hover:text-[#0F172A]"
+                  }`}
+                >
+                  Đáp án mẫu
+                </button>
+              </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => commit(false)}
-              className="h-9 cursor-pointer rounded-xl border border-[#2563EB] bg-white px-3.5 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+              {leftTab === "sample" && essayQuestions.length > 1 ? (
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {essayQuestions.map((eq, idx) => (
+                    <button
+                      key={eq.id}
+                      type="button"
+                      onClick={() => focusSample(eq.id)}
+                      className={`h-6 shrink-0 cursor-pointer rounded-md px-2 text-[11px] font-semibold transition ${
+                        activeQuestionId === eq.id
+                          ? "bg-[#EFF6FF] text-[#2563EB]"
+                          : "text-[#64748B] hover:bg-[#F1F5F9]"
+                      }`}
+                    >
+                      Câu {idx + 1}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            <div
+              className={`${leftTab === "exam" ? "lg:flex" : "lg:hidden"} ${
+                mobileTab === "exam" ? "flex" : "hidden"
+              } min-h-0 flex-1 flex-col`}
             >
-              Lưu
-            </button>
-            <button
-              type="button"
-              onClick={() => commit(true)}
-              className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl bg-[#2563EB] px-3.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+              <ExamFileViewer
+                fileUrl={examFileUrl}
+                fileName={exam.examFileName}
+                fileType={exam.examFileType}
+                onZoomImage={setZoomImg}
+              />
+            </div>
+
+            <div
+              className={`${leftTab === "sample" ? "lg:flex" : "lg:hidden"} ${
+                mobileTab === "sample" ? "flex" : "hidden"
+              } min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5`}
             >
-              <span>Duyệt &amp; tiếp</span>
-              <ChevronRight className="h-4 w-4" />
-            </button>
+              {!hasAnySample ? (
+                <div className="flex flex-1 items-center justify-center p-6 text-center">
+                  <div className="max-w-xs space-y-1 rounded-xl border border-dashed border-[#CBD5E1] bg-white px-4 py-6">
+                    <p className="text-xs font-semibold text-[#334155]">
+                      Chưa có lời giải mẫu cho bài này
+                    </p>
+                    <p className="text-[11px] text-[#64748B]">
+                      Thầy cô mở Sửa đề để thêm chữ hoặc ảnh lời giải mẫu.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                essayQuestions.map((eq, qIdx) => {
+                  const isActive = activeQuestionId === eq.id;
+                  const hasSample =
+                    Boolean(eq.sampleSolutionText?.trim()) ||
+                    (eq.sampleSolutionImages?.length ?? 0) > 0;
+                  return (
+                    <div
+                      key={eq.id}
+                      ref={(el) => {
+                        sampleRefs.current[eq.id] = el;
+                      }}
+                      onClick={() => setActiveQuestionId(eq.id)}
+                      className={`space-y-2 rounded-xl border bg-white p-3.5 transition ${
+                        isActive
+                          ? "border-[#2563EB] ring-1 ring-[#2563EB]/20"
+                          : "border-[#E2E8F0] hover:border-[#CBD5E1]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-heading text-xs font-extrabold text-[#0F172A]">
+                          Câu {qIdx + 1}
+                        </span>
+                        <span className="rounded-md bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-bold text-[#2563EB] tabular-nums">
+                          {formatScore(safeMaxScore(eq.maxScore, 0))}đ
+                        </span>
+                      </div>
+
+                      {!hasSample ? (
+                        <p className="text-xs text-[#94A3B8]">Chưa nhập lời giải mẫu.</p>
+                      ) : (
+                        <>
+                          {eq.sampleSolutionText?.trim() ? (
+                            <p className="whitespace-pre-line text-xs leading-relaxed text-[#334155]">
+                              {eq.sampleSolutionText}
+                            </p>
+                          ) : null}
+                          {eq.sampleSolutionImages && eq.sampleSolutionImages.length > 0 ? (
+                            <div className="grid grid-cols-1 gap-2">
+                              {eq.sampleSolutionImages.map((src, idx) => (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                  key={idx}
+                                  src={src}
+                                  alt={`Đáp án mẫu Câu ${qIdx + 1} - ${idx + 1}`}
+                                  onClick={() => setZoomImg(src)}
+                                  className="max-h-72 w-full cursor-zoom-in rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] object-contain"
+                                />
+                              ))}
+                            </div>
+                          ) : null}
+                        </>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Cột phải: Chấm bài làm học sinh */}
+          <div
+            className={`${
+              mobileTab === "work" ? "flex" : "hidden lg:flex"
+            } h-full min-h-0 flex-1 flex-col bg-white lg:w-1/2 lg:flex-none`}
+          >
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={aiBusy || essayQuestions.length === 0}
+                  onClick={() => void handleSuggestWithAi()}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[#2563EB] px-3 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {aiBusy ? "Đang chấm..." : "AI gợi ý chấm bài"}
+                </button>
+                {view.aiError ? (
+                  <p className="text-xs font-semibold text-[#B91C1C]">{view.aiError}</p>
+                ) : null}
+              </div>
+
+              {essayQuestions.map((eq, qIdx) => {
+                const { answerText, photos } = extractEssayAnswerContent(row, eq.id);
+                const savedGrade = existingGrades.find((g) => g.questionId === eq.id);
+                const savedFeedbackText = savedGrade?.stepFeedback ?? savedGrade?.feedback ?? "";
+                const needsReview = Boolean(view.needsReviewMap[eq.id]);
+                const qMax = safeMaxScore(eq.maxScore, 0);
+
+                const hasSample =
+                  Boolean(eq.sampleSolutionText?.trim()) ||
+                  (eq.sampleSolutionImages?.length ?? 0) > 0;
+
+                return (
+                  <div
+                    key={eq.id}
+                    onClick={() => setActiveQuestionId(eq.id)}
+                    className={`space-y-2.5 rounded-xl border bg-white p-3 transition ${
+                      needsReview
+                        ? "border-[#FCD34D] bg-[#FFFBEB]/25"
+                        : activeQuestionId === eq.id
+                          ? "border-[#BFDBFE]"
+                          : "border-[#E2E8F0]"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-heading text-sm font-extrabold text-[#0F172A]">
+                          Câu {qIdx + 1}
+                        </span>
+
+                        {needsReview ? (
+                          <span className="inline-flex items-center rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-1.5 py-0.5 text-[11px] font-bold text-[#B45309]">
+                            Cần thầy cô chấm
+                          </span>
+                        ) : row.essayAiDraft && savedGrade ? (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-[#A5F3FC] bg-[#ECFEFF] px-1.5 py-0.5 text-[11px] font-bold text-[#0E7490] tabular-nums">
+                            <Sparkles className="h-3 w-3 text-[#06B6D4]" />
+                            AI: {formatScore(savedGrade.score)}đ
+                          </span>
+                        ) : savedGrade && !row.essayPending ? (
+                          <span className="inline-flex items-center rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[11px] font-bold text-[#1D4ED8] tabular-nums">
+                            Đã chấm: {formatScore(savedGrade.score)}đ
+                          </span>
+                        ) : null}
+
+                        {hasSample ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              focusSample(eq.id);
+                            }}
+                            className="cursor-pointer rounded-md border border-[#E2E8F0] px-2 py-0.5 text-[11px] font-semibold text-[#475569] hover:border-[#2563EB] hover:text-[#2563EB]"
+                          >
+                            Đáp án mẫu
+                          </button>
+                        ) : null}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            clearNeedsReview(eq.id);
+                            updateDraft((base) => ({
+                              ...base,
+                              scores: { ...base.scores, [eq.id]: formatScore(qMax) },
+                            }));
+                          }}
+                          className="h-8 cursor-pointer rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 text-xs font-semibold text-[#334155] tabular-nums hover:border-[#2563EB] hover:text-[#2563EB]"
+                        >
+                          {formatScore(qMax)}đ
+                        </button>
+
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          aria-label={`Điểm Câu ${qIdx + 1}`}
+                          value={view.scores[eq.id] ?? ""}
+                          onFocus={() => setActiveQuestionId(eq.id)}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            clearNeedsReview(eq.id);
+                            updateDraft((base) => ({
+                              ...base,
+                              scores: { ...base.scores, [eq.id]: nextVal },
+                            }));
+                          }}
+                          placeholder="0"
+                          className={`font-heading h-8 w-16 rounded-lg border bg-white px-2 text-center text-sm font-extrabold text-[#0F172A] tabular-nums outline-none ${
+                            needsReview ? "border-[#F59E0B] bg-[#FFFBEB]/50" : "border-[#2563EB]"
+                          }`}
+                        />
+                        <span className="text-xs font-semibold text-[#64748B] tabular-nums">
+                          / {formatScore(qMax)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <textarea
+                      rows={2}
+                      value={view.feedbacks[eq.id] ?? savedFeedbackText}
+                      onFocus={() => setActiveQuestionId(eq.id)}
+                      onChange={(event) => {
+                        const nextVal = event.target.value;
+                        updateDraft((base) => ({
+                          ...base,
+                          feedbacks: { ...base.feedbacks, [eq.id]: nextVal },
+                        }));
+                      }}
+                      placeholder="Nhận xét từng bước"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs text-[#334155] outline-none focus:border-[#2563EB]"
+                    />
+
+                    {answerText ? (
+                      <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
+                        <p className="text-[11px] font-semibold text-[#64748B]">Bài gõ của học sinh</p>
+                        <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-[#0F172A]">
+                          {answerText}
+                        </p>
+                      </div>
+                    ) : null}
+
+                    {photos.length === 0 ? (
+                      !answerText ? (
+                        <div className="flex items-center gap-2 rounded-lg bg-[#F8FAFC] px-3 py-2 text-xs text-[#94A3B8]">
+                          <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span>Chưa có ảnh bài làm</span>
+                        </div>
+                      ) : null
+                    ) : (
+                      <div
+                        className={`grid gap-2 ${
+                          photos.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
+                        }`}
+                      >
+                        {photos.map((src, imgIdx) => {
+                          const rotKey = `${eq.id}-${imgIdx}`;
+                          const deg = view.rotations[rotKey] ?? 0;
+                          return (
+                            <div
+                              key={imgIdx}
+                              className="group relative flex h-60 items-center justify-center overflow-hidden rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={src}
+                                alt={`Bài làm câu ${qIdx + 1}`}
+                                onClick={() => setZoomImg(src)}
+                                style={{ transform: `rotate(${deg}deg)` }}
+                                className="max-h-full max-w-full cursor-zoom-in object-contain transition-transform"
+                              />
+                              <div className="absolute top-2 right-2 flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white/95 p-0.5 shadow-xs">
+                                <button
+                                  type="button"
+                                  aria-label="Xoay ảnh"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updateDraft((base) => ({
+                                      ...base,
+                                      rotations: {
+                                        ...base.rotations,
+                                        [rotKey]: ((base.rotations[rotKey] ?? 0) + 90) % 360,
+                                      },
+                                    }));
+                                  }}
+                                  className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#334155] hover:bg-[#F1F5F9]"
+                                >
+                                  <RotateCw className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Phóng to ảnh"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setZoomImg(src);
+                                  }}
+                                  className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#2563EB] hover:bg-[#EFF6FF]"
+                                >
+                                  <ZoomIn className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              <textarea
+                rows={2}
+                aria-label="Nhận xét"
+                value={view.comment}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  updateDraft((base) => ({ ...base, comment: nextVal }));
+                }}
+                placeholder="Nhận xét..."
+                className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#2563EB]"
+              />
+            </div>
+
+            {view.saveError ? (
+              <div
+                role="alert"
+                className="shrink-0 border-t border-[#FECACA] bg-[#FEF2F2] px-4 py-2 text-xs font-semibold text-[#991B1B]"
+              >
+                {view.saveError}
+              </div>
+            ) : null}
+
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-9 cursor-pointer rounded-xl border border-[#CBD5E1] bg-white px-3.5 text-xs font-semibold text-[#475569] hover:bg-[#F1F5F9]"
+              >
+                Đóng
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => commit(false)}
+                  className="h-9 cursor-pointer rounded-xl border border-[#2563EB] bg-white px-3.5 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+                >
+                  Lưu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => commit(true)}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl bg-[#2563EB] px-3.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+                >
+                  <span>Duyệt &amp; tiếp</span>
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -2246,57 +3570,76 @@ function EssayGradingDrawer({
     </div>
   );
 }
-
 function Time24Input({
   hour,
   minute,
+  ariaLabel,
   onChange,
-  ariaPrefix,
 }: {
   hour: string;
   minute: string;
+  ariaLabel: string;
   onChange: (nextHour: string, nextMinute: string) => void;
-  ariaPrefix: string;
 }) {
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
-  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const hourInputRef = useRef<HTMLInputElement | null>(null);
   const minuteInputRef = useRef<HTMLInputElement | null>(null);
-
-  function openPopover() {
-    if (wrapperRef.current) {
-      const rect = wrapperRef.current.getBoundingClientRect();
-      const popoverWidth = 320;
-      const maxLeft = Math.max(12, window.innerWidth - popoverWidth - 12);
-      const nextLeft = Math.min(rect.left, maxLeft);
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const popoverHeight = 276;
-      const nextTop =
-        spaceBelow < popoverHeight && rect.top > popoverHeight
-          ? rect.top - popoverHeight - 6
-          : rect.bottom + 6;
-      setCoords({ top: nextTop, left: nextLeft });
-    }
-    setOpen(true);
-  }
 
   useEffect(() => {
     if (!open) return;
-    function handleOutside(event: MouseEvent) {
+    function handleOutsideClick(event: MouseEvent) {
       const target = event.target as Node;
-      if (
-        wrapperRef.current &&
-        !wrapperRef.current.contains(target) &&
-        popoverRef.current &&
-        !popoverRef.current.contains(target)
-      ) {
+      if (!popoverRef.current?.contains(target) && !triggerRef.current?.contains(target)) {
         setOpen(false);
       }
     }
-    document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    function handleScroll(event: Event) {
+      const target = event.target as Node | null;
+      if (target && popoverRef.current?.contains(target)) return;
+      setOpen(false);
+    }
+    function handleResize() {
+      setOpen(false);
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("resize", handleResize);
+    };
   }, [open]);
+
+  function togglePopover() {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = 208;
+    const height = 228;
+    const left = Math.min(Math.max(12, rect.right - width), Math.max(12, window.innerWidth - width - 12));
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top =
+      spaceBelow < height + 12 && rect.top > height + 12
+        ? rect.top - height - 6
+        : rect.bottom + 6;
+    setCoords({ top, left });
+    setOpen(true);
+  }
 
   function handleHourChange(raw: string) {
     const digits = raw.replace(/\D/g, "");
@@ -2304,26 +3647,24 @@ function Time24Input({
       onChange("", minute);
       return;
     }
-    if (hour.length === 2 && digits.length === 3) {
-      const fresh = extractInsertedDigit(hour, digits);
-      onChange(fresh, minute);
+    const effective =
+      digits.length > 2 ? extractInsertedDigit(hour, digits) : digits;
+
+    if (effective.length === 1) {
+      const num = Number(effective);
+      if (num > 2) {
+        onChange(`0${effective}`, minute);
+        minuteInputRef.current?.focus();
+        minuteInputRef.current?.select();
+      } else {
+        onChange(effective, minute);
+      }
       return;
     }
-    const two = digits.slice(0, 2);
-    if (two.length === 2) {
-      const clampedH = String(Math.min(23, Math.max(0, Number(two)))).padStart(2, "0");
-      onChange(clampedH, minute || "00");
-      minuteInputRef.current?.focus();
-      minuteInputRef.current?.select();
-    } else {
-      onChange(two, minute);
-    }
-  }
-
-  function handleHourBlur() {
-    if (!hour) return;
-    const clampedH = String(Math.min(23, Math.max(0, Number(hour)))).padStart(2, "0");
-    onChange(clampedH, minute ? minute.padStart(2, "0") : "00");
+    const clamped = Math.min(23, Number(effective.slice(0, 2)));
+    onChange(String(clamped).padStart(2, "0"), minute);
+    minuteInputRef.current?.focus();
+    minuteInputRef.current?.select();
   }
 
   function handleMinuteChange(raw: string) {
@@ -2332,135 +3673,197 @@ function Time24Input({
       onChange(hour, "");
       return;
     }
-    if (minute.length === 2 && digits.length === 3) {
-      const fresh = extractInsertedDigit(minute, digits);
-      onChange(hour || "00", fresh);
+    const effective =
+      digits.length > 2 ? extractInsertedDigit(minute, digits) : digits;
+
+    if (effective.length === 1) {
+      const num = Number(effective);
+      if (num > 5) {
+        onChange(hour, `0${effective}`);
+      } else {
+        onChange(hour, effective);
+      }
       return;
     }
-    const two = digits.slice(0, 2);
-    if (two.length === 2) {
-      const clampedM = String(Math.min(59, Math.max(0, Number(two)))).padStart(2, "0");
-      onChange(hour || "00", clampedM);
-    } else {
-      onChange(hour || "00", two);
-    }
+    const clamped = Math.min(59, Number(effective.slice(0, 2)));
+    onChange(hour, String(clamped).padStart(2, "0"));
   }
 
-  function handleMinuteBlur() {
-    if (!minute) {
-      if (hour) onChange(hour.padStart(2, "0"), "00");
-      return;
-    }
-    const clampedM = String(Math.min(59, Math.max(0, Number(minute)))).padStart(2, "0");
-    onChange((hour || "00").padStart(2, "0"), clampedM);
+  function stepHour(delta: number) {
+    const cur = hour === "" ? 0 : Number(hour);
+    const next = (cur + delta + 24) % 24;
+    onChange(String(next).padStart(2, "0"), minute || "00");
   }
+
+  function stepMinute(delta: number) {
+    const cur = minute === "" ? 0 : Number(minute);
+    const next = (cur + delta + 60) % 60;
+    onChange(hour || "00", String(next).padStart(2, "0"));
+  }
+
+  const hasValue = Boolean(hour || minute);
 
   return (
-    <div ref={wrapperRef} className="relative shrink-0">
-      <div
-        onClick={openPopover}
-        className={`inline-flex h-9 cursor-pointer items-center rounded-lg border bg-white px-2 text-xs font-bold text-[#0F172A] transition ${
-          open ? "border-[#2563EB] ring-2 ring-[#2563EB]/15" : "border-[#CBD5E1] focus-within:border-[#2563EB]"
-        }`}
-      >
-        <input
-          type="text"
-          inputMode="numeric"
-          aria-label={`${ariaPrefix} - Giờ`}
-          value={hour}
-          onFocus={(e) => {
-            openPopover();
-            e.currentTarget.select();
-          }}
-          onChange={(e) => handleHourChange(e.target.value)}
-          onBlur={handleHourBlur}
-          className="w-6 bg-transparent text-center font-bold text-[#0F172A] tabular-nums outline-none"
-        />
-        <span className="px-0.5 text-[#64748B]">:</span>
-        <input
-          ref={minuteInputRef}
-          type="text"
-          inputMode="numeric"
-          aria-label={`${ariaPrefix} - Phút`}
-          value={minute}
-          onFocus={(e) => {
-            openPopover();
-            e.currentTarget.select();
-          }}
-          onChange={(e) => handleMinuteChange(e.target.value)}
-          onBlur={handleMinuteBlur}
-          className="w-6 bg-transparent text-center font-bold text-[#0F172A] tabular-nums outline-none"
-        />
+    <div className="inline-flex h-9 items-center rounded-xl border border-[#E2E8F0] bg-white px-2 focus-within:border-[#2563EB]">
+      <input
+        ref={hourInputRef}
+        type="text"
+        inputMode="numeric"
+        aria-label={`${ariaLabel} - giờ`}
+        value={hour}
+        placeholder="--"
+        onChange={(e) => handleHourChange(e.target.value)}
+        onBlur={() => {
+          if (hour.length === 1) onChange(`0${hour}`, minute);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowUp") {
+            e.preventDefault();
+            stepHour(1);
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            stepHour(-1);
+          } else if (e.key === ":") {
+            e.preventDefault();
+            minuteInputRef.current?.focus();
+            minuteInputRef.current?.select();
+          }
+        }}
+        className="w-7 bg-transparent text-center text-xs font-semibold text-[#0F172A] tabular-nums outline-none placeholder:text-[#94A3B8]"
+      />
+      <span className="px-0.5 text-xs font-bold text-[#94A3B8]">:</span>
+      <input
+        ref={minuteInputRef}
+        type="text"
+        inputMode="numeric"
+        aria-label={`${ariaLabel} - phút`}
+        value={minute}
+        placeholder="--"
+        onChange={(e) => handleMinuteChange(e.target.value)}
+        onBlur={() => {
+          if (minute.length === 1) onChange(hour, `0${minute}`);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowUp") {
+            e.preventDefault();
+            stepMinute(5);
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            stepMinute(-5);
+          } else if (e.key === "Backspace" && !minute) {
+            e.preventDefault();
+            hourInputRef.current?.focus();
+          }
+        }}
+        className="w-7 bg-transparent text-center text-xs font-semibold text-[#0F172A] tabular-nums outline-none placeholder:text-[#94A3B8]"
+      />
+
+      {hasValue ? (
         <button
           type="button"
-          aria-label={`Chọn nhanh ${ariaPrefix}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (open) {
-              setOpen(false);
-            } else {
-              openPopover();
-            }
-          }}
-          className="ml-1 cursor-pointer text-[#64748B] hover:text-[#2563EB]"
+          aria-label={`Xóa ${ariaLabel}`}
+          onClick={() => onChange("", "")}
+          className="ml-0.5 grid h-5 w-5 cursor-pointer place-items-center rounded text-[#94A3B8] hover:bg-[#F1F5F9] hover:text-[#475569]"
         >
-          <Clock className="h-3.5 w-3.5" />
+          <X className="h-3 w-3" />
         </button>
-      </div>
+      ) : null}
+
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={`Chọn nhanh ${ariaLabel}`}
+        aria-expanded={open}
+        onClick={togglePopover}
+        className={`ml-0.5 grid h-6 w-6 cursor-pointer place-items-center rounded-md transition ${
+          open
+            ? "bg-[#EFF6FF] text-[#2563EB]"
+            : "text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+        }`}
+      >
+        <Clock className="h-3.5 w-3.5" />
+      </button>
 
       {open ? (
         <div
           ref={popoverRef}
           style={{ top: coords.top, left: coords.left }}
-          className="fixed z-50 w-[320px] rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-52 rounded-xl border border-[#E2E8F0] bg-white p-2 shadow-xl"
         >
-          <span className="block text-xs font-bold text-[#64748B]">Chọn nhanh giờ</span>
+          <div className="grid grid-cols-2 gap-1.5">
+            <div>
+              <p className="mb-1 text-center text-[10px] font-bold tracking-wide text-[#64748B] uppercase">
+                Giờ
+              </p>
+              <div className="grid max-h-36 grid-cols-3 gap-1 overflow-y-auto pr-0.5">
+                {QUICK_HOURS.map((h) => {
+                  const active = hour.padStart(2, "0") === h && hour !== "";
+                  return (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() => onChange(h, minute || "00")}
+                      className={`h-7 cursor-pointer rounded-md text-xs font-semibold tabular-nums transition ${
+                        active
+                          ? "bg-[#2563EB] text-white"
+                          : "bg-[#F8FAFC] text-[#334155] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                      }`}
+                    >
+                      {h}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-          <div className="mt-2.5 grid grid-cols-6 gap-1.5">
-            {QUICK_HOURS.map((h) => {
-              const selected = hour === h;
-              return (
-                <button
-                  key={h}
-                  type="button"
-                  onClick={() => onChange(h, minute || "00")}
-                  className={`h-9 cursor-pointer rounded-xl text-sm font-bold tabular-nums transition ${
-                    selected
-                      ? "bg-[#2563EB] text-white shadow-xs"
-                      : "bg-white text-[#0F172A] hover:bg-[#F1F5F9]"
-                  }`}
-                >
-                  {h}
-                </button>
-              );
-            })}
+            <div>
+              <p className="mb-1 text-center text-[10px] font-bold tracking-wide text-[#64748B] uppercase">
+                Phút
+              </p>
+              <div className="grid max-h-36 grid-cols-2 gap-1 overflow-y-auto pr-0.5">
+                {QUICK_MINUTES.map((m) => {
+                  const active = minute.padStart(2, "0") === m && minute !== "";
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        onChange(hour || "08", m);
+                        setOpen(false);
+                      }}
+                      className={`h-7 cursor-pointer rounded-md text-xs font-semibold tabular-nums transition ${
+                        active
+                          ? "bg-[#2563EB] text-white"
+                          : "bg-[#F8FAFC] text-[#334155] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
-          <div className="my-3 border-t border-[#F1F5F9]" />
-
-          <span className="block text-xs font-bold text-[#64748B]">Chọn nhanh phút</span>
-
-          <div className="mt-2.5 grid grid-cols-6 gap-1.5">
-            {QUICK_MINUTES.map((m) => {
-              const selected = minute === m;
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    onChange(hour || "00", m);
-                    setOpen(false);
-                  }}
-                  className={`h-9 cursor-pointer rounded-xl text-sm font-bold tabular-nums transition ${
-                    selected
-                      ? "bg-[#2563EB] text-white shadow-xs"
-                      : "bg-[#F8FAFC] text-[#0F172A] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                  }`}
-                >
-                  :{m}
-                </button>
-              );
-            })}
+          <div className="mt-2 flex items-center justify-between border-t border-[#F1F5F9] pt-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                onChange("", "");
+                setOpen(false);
+              }}
+              className="h-6 cursor-pointer rounded px-2 text-[11px] font-medium text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
+            >
+              Xóa
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="h-6 cursor-pointer rounded-md bg-[#2563EB] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1D4ED8]"
+            >
+              Xong
+            </button>
           </div>
         </div>
       ) : null}
@@ -2469,87 +3872,229 @@ function Time24Input({
 }
 
 function DateViInput({
-  isoDate,
-  onChangeIso,
+  value,
   ariaLabel,
+  onChange,
 }: {
-  isoDate: string;
-  onChangeIso: (nextIso: string) => void;
+  value: string;
   ariaLabel: string;
+  onChange: (nextIso: string) => void;
 }) {
-  const [text, setText] = useState(() => isoToViDate(isoDate));
-  const nativePickerRef = useRef<HTMLInputElement | null>(null);
+  const [text, setText] = useState(() => (value ? isoToViDate(value) : ""));
+  const focusedRef = useRef(false);
+  const pickerRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setText(isoToViDate(isoDate));
-  }, [isoDate]);
+    if (!focusedRef.current) {
+      setText(value ? isoToViDate(value) : "");
+    }
+  }, [value]);
 
-  function handleTextChange(raw: string) {
+  function handleChange(raw: string) {
     const digits = raw.replace(/\D/g, "").slice(0, 8);
     let formatted = digits;
     if (digits.length > 4) {
-      formatted = `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+      formatted = `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4, 8)}`;
     } else if (digits.length > 2) {
       formatted = `${digits.slice(0, 2)}/${digits.slice(2)}`;
     }
     setText(formatted);
-    if (digits.length === 8) {
-      const validIso = viDateToIso(formatted);
-      if (validIso) onChangeIso(validIso);
+    if (!digits) {
+      onChange("");
+      return;
     }
-  }
-
-  function handleBlur() {
-    const validIso = viDateToIso(text);
-    if (validIso) {
-      onChangeIso(validIso);
-      setText(isoToViDate(validIso));
-    } else {
-      setText(isoToViDate(isoDate));
+    if (digits.length === 8) {
+      const iso = viDateToIso(formatted);
+      if (iso) onChange(iso);
     }
   }
 
   return (
-    <div className="relative flex h-9 min-w-0 flex-1 items-center rounded-lg border border-[#CBD5E1] bg-white px-2.5 focus-within:border-[#2563EB]">
+    <div className="relative inline-flex h-9 w-[142px] items-center rounded-xl border border-[#E2E8F0] bg-white px-2.5 focus-within:border-[#2563EB]">
       <input
         type="text"
         inputMode="numeric"
-        maxLength={10}
         aria-label={ariaLabel}
         value={text}
-        onChange={(e) => handleTextChange(e.target.value)}
-        onBlur={handleBlur}
-        className="w-full min-w-0 bg-transparent text-xs font-medium text-[#0F172A] tabular-nums outline-none"
-      />
-      <button
-        type="button"
-        aria-label={`Chọn lịch ${ariaLabel}`}
-        onClick={() => {
-          const el = nativePickerRef.current;
-          if (!el) return;
-          if (typeof el.showPicker === "function") {
-            el.showPicker();
+        placeholder="dd/mm/yyyy"
+        onFocus={() => {
+          focusedRef.current = true;
+        }}
+        onChange={(e) => handleChange(e.target.value)}
+        onBlur={() => {
+          focusedRef.current = false;
+          if (!text.trim()) {
+            onChange("");
+            return;
+          }
+          const iso = viDateToIso(text);
+          if (iso) {
+            setText(isoToViDate(iso));
+            onChange(iso);
           } else {
-            el.click();
+            setText(value ? isoToViDate(value) : "");
           }
         }}
-        className="ml-1 shrink-0 cursor-pointer text-[#64748B] hover:text-[#2563EB]"
-      >
-        <Calendar className="h-3.5 w-3.5" />
-      </button>
-      <input
-        ref={nativePickerRef}
-        type="date"
-        tabIndex={-1}
-        aria-hidden="true"
-        value={isoDate}
-        onChange={(e) => {
-          if (e.target.value) onChangeIso(e.target.value);
-        }}
-        className="pointer-events-none absolute right-0 bottom-0 h-0 w-0 opacity-0"
+        className="min-w-0 flex-1 bg-transparent text-xs font-semibold text-[#0F172A] tabular-nums outline-none placeholder:font-normal placeholder:text-[#94A3B8]"
       />
+
+      <div className="relative ml-1 grid h-6 w-6 shrink-0 place-items-center rounded-md text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#2563EB]">
+        <Calendar className="pointer-events-none h-3.5 w-3.5" />
+        <input
+          ref={pickerRef}
+          type="date"
+          aria-label={`Chọn lịch ${ariaLabel}`}
+          value={value || ""}
+          onChange={(e) => {
+            const nextIso = e.target.value;
+            onChange(nextIso);
+            setText(nextIso ? isoToViDate(nextIso) : "");
+          }}
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        />
+      </div>
     </div>
   );
+}
+
+function QuestionPointInput({
+  value,
+  ariaLabel,
+  defaultValue,
+  onChange,
+}: {
+  value: number;
+  ariaLabel: string;
+  defaultValue: number;
+  onChange: (next: number) => void;
+}) {
+  const [text, setText] = useState(() => formatScore(value));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setText(formatScore(value));
+    }
+  }, [value]);
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      aria-label={ariaLabel}
+      value={text}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        if (!/^[0-9.,\s]*$/.test(raw)) return;
+        setText(raw);
+        const cleaned = raw.replace(/\s/g, "").replace(",", ".");
+        const parsed = Number(cleaned);
+        if (cleaned && Number.isFinite(parsed) && parsed >= 0) {
+          onChange(Math.round(parsed * 100) / 100);
+        }
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        const cleaned = text.replace(/\s/g, "").replace(",", ".");
+        const parsed = Number(cleaned);
+        if (!cleaned || !Number.isFinite(parsed) || parsed < 0) {
+          const fallback = Number.isFinite(defaultValue) && defaultValue >= 0 ? defaultValue : value;
+          setText(formatScore(fallback));
+          onChange(fallback);
+          return;
+        }
+        const rounded = Math.round(parsed * 100) / 100;
+        setText(formatScore(rounded));
+        onChange(rounded);
+      }}
+      className="h-8 w-16 rounded-lg border border-[#E2E8F0] bg-white px-2 text-center text-xs font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+    />
+  );
+}
+
+function ShortAnswerKeyCard({
+  index,
+  label,
+  value,
+  invalid,
+  onChange,
+  onRemove,
+}: {
+  index: number;
+  label?: string;
+  value: string;
+  invalid?: boolean;
+  onChange: (next: string) => void;
+  onRemove?: () => void;
+}) {
+  const displayLabel = label ?? `Câu ${index + 1}`;
+  return (
+    <div
+      className={`flex items-center gap-2 rounded-xl border bg-white px-2.5 py-2 transition ${
+        invalid ? "border-[#FCA5A5] bg-[#FEF2F2]/50" : "border-[#E2E8F0] focus-within:border-[#2563EB]"
+      }`}
+    >
+      <span className="shrink-0 text-xs font-bold text-[#475569]">{displayLabel}</span>
+      <input
+        type="text"
+        aria-label={`Đáp án trả lời ngắn ${displayLabel}`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="vd: -2,5"
+        className="min-w-0 flex-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-center font-heading text-xs font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB] focus:bg-white"
+      />
+      {onRemove ? (
+        <button
+          type="button"
+          aria-label={`Xóa ${displayLabel}`}
+          onClick={onRemove}
+          className="grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-md text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626]"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function newEssayQuestionId() {
+  return `eq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function normalizeTuple(row: unknown): [boolean, boolean, boolean, boolean] {
+  const arr = Array.isArray(row) ? row : [];
+  return [Boolean(arr[0]), Boolean(arr[1]), Boolean(arr[2]), Boolean(arr[3])];
+}
+
+function composeSchedule(date: string, hour: string, minute: string): {
+  value: string;
+  error?: string;
+} {
+  const h = hour.trim();
+  const m = minute.trim();
+  if (!h && !m) {
+    return { value: "" };
+  }
+  if (!date.trim()) {
+    return { value: "", error: "Chưa chọn ngày cho mốc thời gian." };
+  }
+  if (!h) {
+    return { value: "", error: "Hãy nhập đủ giờ khi đặt lịch." };
+  }
+  const hNum = Number(h);
+  const mNum = m === "" ? 0 : Number(m);
+  if (!Number.isInteger(hNum) || hNum < 0 || hNum > 23) {
+    return { value: "", error: "Giờ phải nằm trong khoảng 00 đến 23." };
+  }
+  if (!Number.isInteger(mNum) || mNum < 0 || mNum > 59) {
+    return { value: "", error: "Phút phải nằm trong khoảng 00 đến 59." };
+  }
+  return {
+    value: `${date}T${String(hNum).padStart(2, "0")}:${String(mNum).padStart(2, "0")}`,
+  };
 }
 
 function ExamModal({
@@ -2559,377 +4104,726 @@ function ExamModal({
   onSave,
 }: {
   classId: string;
-  initialExam?: ExamExtended | null;
+  initialExam: ExamExtended | null;
   onClose: () => void;
   onSave: (exam: StoredExam) => void;
 }) {
-  const today = localISODate();
-  const isEditing = Boolean(initialExam);
+  const defaultDate = initialExam?.date || localISODate();
+  const initOpen = splitSchedule(initialExam?.openAt, defaultDate);
+  const initClose = splitSchedule(initialExam?.closeAt, defaultDate);
+  const initialOpenAt = initialExam?.openAt ?? "";
+  const initialCloseAt = initialExam?.closeAt ?? "";
 
-  const initialOpen = splitSchedule(initialExam?.openAt, initialExam?.date || today);
-  const initialClose = splitSchedule(initialExam?.closeAt, initialExam?.date || today);
+  const [draftId] = useState(
+    () =>
+      initialExam?.id ??
+      `exam_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+  );
+  const [draftSlug] = useState<string>(() => {
+    if (initialExam?.slug) return initialExam.slug;
+    return `de-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  });
 
   const [title, setTitle] = useState(initialExam?.title ?? "");
+  const [examDate, setExamDate] = useState(defaultDate);
 
-  const [openDate, setOpenDate] = useState(initialOpen.date);
-  const [openHour, setOpenHour] = useState(initialOpen.hour);
-  const [openMinute, setOpenMinute] = useState(initialOpen.minute);
+  const [openDate, setOpenDate] = useState(initOpen.date);
+  const [openHour, setOpenHour] = useState(initOpen.hour);
+  const [openMinute, setOpenMinute] = useState(initOpen.minute);
 
-  const [closeDate, setCloseDate] = useState(initialClose.date);
-  const [closeHour, setCloseHour] = useState(initialClose.hour);
-  const [closeMinute, setCloseMinute] = useState(initialClose.minute);
+  const [closeDate, setCloseDate] = useState(initClose.date);
+  const [closeHour, setCloseHour] = useState(initClose.hour);
+  const [closeMinute, setCloseMinute] = useState(initClose.minute);
 
-  const [useMcq, setUseMcq] = useState(() => Boolean(initialExam && initialExam.part1.length > 0));
-  const [useTrueFalse, setUseTrueFalse] = useState(() => Boolean(initialExam && initialExam.part2.length > 0));
-  const [useShortAnswer, setUseShortAnswer] = useState(() => Boolean(initialExam && initialExam.part3.length > 0));
-  const [useEssay, setUseEssay] = useState(() => Boolean(initialExam && (initialExam.essay?.length ?? 0) > 0));
+  const [examFileUrl, setExamFileUrl] = useState(initialExam?.examFileUrl ?? "");
+  const [examFileName, setExamFileName] = useState(initialExam?.examFileName ?? "");
+  const [examFileType, setExamFileType] = useState<"pdf" | "image" | "">(
+    initialExam?.examFileType ?? "",
+  );
+  const [fileBusy, setFileBusy] = useState(false);
+  const [fileError, setFileError] = useState("");
 
   const [part1, setPart1] = useState<Choice[]>(() =>
-    initialExam && initialExam.part1.length > 0 ? [...initialExam.part1] : ["A", "A", "A", "A"],
+    initialExam ? [...initialExam.part1] : Array.from({ length: 12 }, () => "A" as Choice),
   );
   const [part2, setPart2] = useState<[boolean, boolean, boolean, boolean][]>(() =>
-    initialExam && initialExam.part2.length > 0
-      ? initialExam.part2.map((row) => [Boolean(row[0]), Boolean(row[1]), Boolean(row[2]), Boolean(row[3])])
-      : [
-          [true, true, true, true],
-          [true, true, true, true],
-        ],
+    initialExam
+      ? initialExam.part2.map(normalizeTuple)
+      : Array.from(
+          { length: 4 },
+          () => [true, true, false, false] as [boolean, boolean, boolean, boolean],
+        ),
   );
   const [part3, setPart3] = useState<string[]>(() =>
-    initialExam && initialExam.part3.length > 0 ? [...initialExam.part3] : ["", ""],
+    initialExam ? [...initialExam.part3] : [],
   );
+
+  const [part1Point, setPart1Point] = useState<number>(
+    initialExam?.part1Point ?? DEFAULT_QUESTION_POINTS.I,
+  );
+  const [part2Point, setPart2Point] = useState<number>(
+    initialExam?.part2Point ?? DEFAULT_QUESTION_POINTS.II,
+  );
+  const [part3Point, setPart3Point] = useState<number>(
+    initialExam?.part3Point ?? DEFAULT_QUESTION_POINTS.III,
+  );
+
+  const [part1QuickText, setPart1QuickText] = useState("");
+  const [showPart1Quick, setShowPart1Quick] = useState(false);
+
   const [essay, setEssay] = useState<EssayQuestionItem[]>(() =>
-    initialExam?.essay && initialExam.essay.length > 0
-      ? initialExam.essay.map((item) => ({
-          ...item,
-          sampleSolutionImages: [...(item.sampleSolutionImages ?? [])],
-        }))
-      : [
-          {
-            id: "eq-1",
-            maxScore: 2,
-            sampleSolutionText: "",
-            sampleSolutionImages: [],
-          },
-        ],
+    (initialExam?.essay ?? []).map((eq) => ({
+      id: eq.id || newEssayQuestionId(),
+      maxScore: safeMaxScore(eq.maxScore, 1),
+      sampleSolutionText: eq.sampleSolutionText ?? "",
+      sampleSolutionImages: [...(eq.sampleSolutionImages ?? [])],
+    })),
   );
-  const [error, setError] = useState("");
-  const fileInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
+  const [essayMaxTexts, setEssayMaxTexts] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    (initialExam?.essay ?? []).forEach((eq) => {
+      map[eq.id] = formatScore(safeMaxScore(eq.maxScore, 1));
+    });
+    return map;
+  });
+
+  const [essayImageBusyCount, setEssayImageBusyCount] = useState(0);
+  const [zoomImg, setZoomImg] = useState<string | null>(null);
+  const [formError, setFormError] = useState("");
+  const [invalidEssayIds, setInvalidEssayIds] = useState<string[]>([]);
+  const [invalidPart3Idx, setInvalidPart3Idx] = useState<number[]>([]);
+  const [isDirty, setIsDirty] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+  const mountedRef = useRef(true);
+  const uploadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Không đóng ExamModal khi bấm Escape để tránh mất dữ liệu đang nhập; chỉ đóng ảnh phóng to
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (zoomImg) {
+        event.stopPropagation();
+        setZoomImg(null);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [zoomImg]);
+
+  const markDirty = () => {
+    if (!isDirty) setIsDirty(true);
+    if (confirmDiscard) setConfirmDiscard(false);
+  };
+
+  function requestClose() {
+    if (isDirty) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  }
+
+  const objMaxes = useMemo(
+    () =>
+      getPartMaxScores({
+        part1,
+        part2,
+        part3,
+        part1Point,
+        part2Point,
+        part3Point,
+      }),
+    [part1, part2, part3, part1Point, part2Point, part3Point],
+  );
+
+  const essayMaxTotal = useMemo(() => {
+    return essay.reduce((sum, eq) => {
+      const raw = (essayMaxTexts[eq.id] ?? "").trim().replace(/\s/g, "").replace(",", ".");
+      const num = Number(raw);
+      return sum + (raw && Number.isFinite(num) && num > 0 ? num : 0);
+    }, 0);
+  }, [essay, essayMaxTexts]);
+
+  const grandTotalMax = Math.round((objMaxes.total + essayMaxTotal) * 100) / 100;
+
+  function resizePart1(nextCount: number) {
+    const count = Math.max(0, Math.min(50, nextCount));
+    markDirty();
+    setPart1((prev) => {
+      if (count <= prev.length) return prev.slice(0, count);
+      return [...prev, ...Array.from({ length: count - prev.length }, () => "A" as Choice)];
+    });
+  }
+
+  function applyPart1Quick() {
+    const parsed = (part1QuickText.toUpperCase().match(/[ABCD]/g) ?? []) as Choice[];
+    if (parsed.length === 0) return;
+    markDirty();
+    setPart1(parsed.slice(0, 50));
+    setPart1QuickText("");
+    setShowPart1Quick(false);
+  }
+
+  function resizePart2(nextCount: number) {
+    const count = Math.max(0, Math.min(20, nextCount));
+    markDirty();
+    setPart2((prev) => {
+      if (count <= prev.length) return prev.slice(0, count);
+      return [
+        ...prev,
+        ...Array.from(
+          { length: count - prev.length },
+          () => [true, true, false, false] as [boolean, boolean, boolean, boolean],
+        ),
+      ];
+    });
+  }
+
+  function resizePart3(nextCount: number) {
+    const count = Math.max(0, Math.min(20, nextCount));
+    markDirty();
+    setInvalidPart3Idx([]);
+    setPart3((prev) => {
+      if (count <= prev.length) return prev.slice(0, count);
+      return [...prev, ...Array.from({ length: count - prev.length }, () => "")];
+    });
+  }
 
   function addEssayQuestion() {
+    const id = newEssayQuestionId();
+    markDirty();
     setEssay((prev) => [
       ...prev,
-      {
-        id: `eq-${Date.now().toString(36)}`,
-        maxScore: 1,
-        sampleSolutionText: "",
-        sampleSolutionImages: [],
-      },
+      { id, maxScore: 1, sampleSolutionText: "", sampleSolutionImages: [] },
     ]);
+    setEssayMaxTexts((prev) => ({ ...prev, [id]: "1" }));
   }
 
-  function updateEssay(id: string, patch: Partial<EssayQuestionItem>) {
-    setEssay((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  function removeEssayQuestion(id: string) {
+    markDirty();
+    setInvalidEssayIds((prev) => prev.filter((item) => item !== id));
+    setEssay((prev) => prev.filter((eq) => eq.id !== id));
+    setEssayMaxTexts((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   }
 
-  function removeEssay(id: string) {
-    setEssay((prev) => (prev.length > 1 ? prev.filter((item) => item.id !== id) : prev));
+  async function handleExamFilePick(file: File | null) {
+    if (!file) return;
+    const detected = examFileKind(file);
+    if (!detected) {
+      setFileError("Chỉ hỗ trợ file PDF hoặc ảnh (JPG, PNG, WEBP).");
+      return;
+    }
+
+    const seq = ++uploadSeqRef.current;
+    setFileBusy(true);
+    setFileError("");
+    try {
+      const uploaded = (await uploadExamFile(file, draftSlug)) as unknown;
+      if (!mountedRef.current || seq !== uploadSeqRef.current) return;
+
+      let nextUrl = "";
+      let nextName = file.name;
+      let nextType: "pdf" | "image" | "" = detected;
+
+      if (typeof uploaded === "string") {
+        nextUrl = uploaded;
+      } else if (uploaded && typeof uploaded === "object") {
+        const obj = uploaded as Record<string, unknown>;
+        if (typeof obj.url === "string") nextUrl = obj.url;
+        if (typeof obj.name === "string" && obj.name) nextName = obj.name;
+        if (typeof obj.fileName === "string" && obj.fileName) nextName = obj.fileName;
+        if (obj.type === "pdf" || obj.type === "image") nextType = obj.type;
+        if (obj.fileType === "pdf" || obj.fileType === "image") nextType = obj.fileType;
+      }
+
+      if (!nextUrl) {
+        throw new Error("Không nhận được đường dẫn file đề.");
+      }
+      markDirty();
+      setExamFileUrl(nextUrl);
+      setExamFileName(nextName);
+      setExamFileType(resolveExamFileType(nextUrl, nextType, nextName) ?? detected);
+    } catch (err) {
+      if (!mountedRef.current || seq !== uploadSeqRef.current) return;
+      setFileError(err instanceof Error ? err.message : "Chưa tải được file đề lên.");
+    } finally {
+      if (mountedRef.current && seq === uploadSeqRef.current) {
+        setFileBusy(false);
+      }
+    }
   }
 
-  async function appendSolutionImages(id: string, files: File[]) {
-    const imageFiles = files.filter((f) => f.type.startsWith("image/"));
+  async function appendEssayImages(questionId: string, files: File[]) {
+    const imageFiles = files.filter((file) => file.type.startsWith("image/"));
     if (imageFiles.length === 0) return;
-    const compressedList = await Promise.all(imageFiles.map((file) => compressSolutionImage(file)));
-    setEssay((prev) =>
-      prev.map((item) =>
-        item.id === id
-          ? { ...item, sampleSolutionImages: [...item.sampleSolutionImages, ...compressedList] }
-          : item,
-      ),
-    );
+
+    const currentCount = essay.find((eq) => eq.id === questionId)?.sampleSolutionImages.length ?? 0;
+    const room = Math.max(0, 6 - currentCount);
+    if (room === 0) {
+      setFormError("Mỗi câu tự luận đính kèm tối đa 6 ảnh lời giải mẫu.");
+      return;
+    }
+
+    const batch = imageFiles.slice(0, room);
+    setEssayImageBusyCount((c) => c + 1);
+    try {
+      const compressed = await Promise.all(batch.map((file) => compressSolutionImage(file)));
+      if (!mountedRef.current) return;
+      markDirty();
+      setEssay((prev) =>
+        prev.map((eq) =>
+          eq.id === questionId
+            ? {
+                ...eq,
+                sampleSolutionImages: [...eq.sampleSolutionImages, ...compressed].slice(0, 6),
+              }
+            : eq,
+        ),
+      );
+    } catch {
+      if (mountedRef.current) {
+        setFormError("Chưa đọc được ảnh lời giải mẫu.");
+      }
+    } finally {
+      if (mountedRef.current) {
+        setEssayImageBusyCount((c) => Math.max(0, c - 1));
+      }
+    }
   }
 
-  function removeSolutionImage(id: string, imgIndex: number) {
-    setEssay((prev) =>
-      prev.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              sampleSolutionImages: item.sampleSolutionImages.filter((_, idx) => idx !== imgIndex),
-            }
-          : item,
-      ),
-    );
-  }
-
-  function handleSolutionTextChange(id: string, rawValue: string) {
-    updateEssay(id, { sampleSolutionText: sanitizePastedSolution(rawValue) });
-  }
-
-  function handleSolutionPaste(id: string, event: ClipboardEvent<HTMLDivElement>) {
-    const fileList = Array.from(event.clipboardData?.files ?? []).filter((f) =>
-      f.type.startsWith("image/"),
-    );
-    const itemFiles = Array.from(event.clipboardData?.items ?? [])
-      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => Boolean(file));
-
-    const pastedImages = fileList.length > 0 ? fileList : itemFiles;
+  function handleSolutionPaste(questionId: string, event: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const pastedImages: File[] = [];
+    for (const item of items) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) pastedImages.push(file);
+      }
+    }
     if (pastedImages.length > 0) {
       event.preventDefault();
-      void appendSolutionImages(id, pastedImages);
+      void appendEssayImages(questionId, pastedImages);
     }
   }
 
-  function save() {
-    const name = title.trim();
-    if (!name) {
-      setError("Nhập tên phiếu trả lời.");
+  function handleSubmit() {
+    if (fileBusy || essayImageBusyCount > 0) return;
+
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      setFormError("Hãy nhập tên đề kiểm tra.");
       return;
     }
 
-    const openTime = openHour ? `${openHour.padStart(2, "0")}:${(openMinute || "00").padStart(2, "0")}` : "";
-    const closeTime = closeHour ? `${closeHour.padStart(2, "0")}:${(closeMinute || "00").padStart(2, "0")}` : "";
-    const openAt = openTime && openDate ? `${openDate}T${openTime}` : undefined;
-    const closeAt = closeTime && closeDate ? `${closeDate}T${closeTime}` : undefined;
-
-    if (openAt && closeAt && closeAt <= openAt) {
-      setError("Thời gian đóng phải sau Thời gian mở.");
+    if (part1.length === 0 && part2.length === 0 && part3.length === 0 && essay.length === 0) {
+      setFormError("Đề kiểm tra cần ít nhất 1 câu trắc nghiệm hoặc 1 câu tự luận.");
       return;
     }
 
-    const finalPart1 = useMcq ? part1 : [];
-    const finalPart2 = useTrueFalse ? part2 : [];
-    const finalPart3 = useShortAnswer ? part3.map((item) => item.trim().replace(/\./g, ",")) : [];
-    const finalEssay = useEssay
-      ? essay.map((item) => ({
-          ...item,
-          sampleSolutionText: item.sampleSolutionText.trim(),
-        }))
-      : [];
-
-    if (!finalPart1.length && !finalPart2.length && !finalPart3.length && !finalEssay.length) {
-      setError("Bật ít nhất một dạng câu hỏi.");
+    const openSchedule = composeSchedule(openDate, openHour, openMinute);
+    if (openSchedule.error) {
+      setFormError(`Thời gian mở: ${openSchedule.error}`);
+      return;
+    }
+    const closeSchedule = composeSchedule(closeDate, closeHour, closeMinute);
+    if (closeSchedule.error) {
+      setFormError(`Thời gian đóng: ${closeSchedule.error}`);
+      return;
+    }
+    if (openSchedule.value && closeSchedule.value && closeSchedule.value <= openSchedule.value) {
+      setFormError("Thời gian đóng phải sau thời gian mở.");
       return;
     }
 
-    const id = initialExam?.id ?? `ex-${Date.now().toString(36)}`;
-    const slug = initialExam?.slug ?? id.replace(/[^a-z0-9]/gi, "").toLowerCase();
-    const nowIso = new Date().toISOString().slice(0, 16);
-    const shouldStartClosed = Boolean(openAt && openAt > nowIso);
+    const emptyPart3: number[] = [];
+    part3.forEach((ans, idx) => {
+      if (!ans.trim()) emptyPart3.push(idx);
+    });
+    if (emptyPart3.length > 0) {
+      setInvalidPart3Idx(emptyPart3);
+      setFormError(
+        `Chưa nhập đáp án trả lời ngắn cho câu ${emptyPart3.map((i) => i + 1).join(", ")}.`,
+      );
+      return;
+    }
+    setInvalidPart3Idx([]);
 
-    const payload: ExamExtended = {
-      id,
-      slug,
-      classId: initialExam?.classId ?? classId,
-      title: name,
-      date: openDate || initialExam?.date || today,
-      part1: finalPart1,
-      part2: finalPart2,
-      part3: finalPart3,
-      ...(shouldStartClosed
-        ? { accepting: false }
-        : initialExam?.accepting !== undefined
-          ? { accepting: initialExam.accepting }
-          : {}),
-      ...(initialExam?.reveal !== undefined ? { reveal: initialExam.reveal } : {}),
-      ...(openAt ? { openAt } : {}),
-      ...(closeAt ? { closeAt } : {}),
-      ...(finalEssay.length > 0 ? { essay: finalEssay } : {}),
+    const badEssayIds: string[] = [];
+    const normalizedEssay: EssayQuestionItem[] = essay.map((eq) => {
+      const raw = (essayMaxTexts[eq.id] ?? "").trim().replace(/\s/g, "").replace(",", ".");
+      const num = Number(raw);
+      if (!raw || !Number.isFinite(num) || num <= 0) {
+        badEssayIds.push(eq.id);
+      }
+      const maxScore = Number.isFinite(num) && num > 0 ? Math.round(num * 100) / 100 : 0;
+      return {
+        id: eq.id,
+        maxScore,
+        sampleSolutionText: sanitizePastedSolution(eq.sampleSolutionText ?? "").trim(),
+        sampleSolutionImages: [...eq.sampleSolutionImages],
+      };
+    });
+
+    if (badEssayIds.length > 0) {
+      setInvalidEssayIds(badEssayIds);
+      setFormError("Điểm tối đa của mỗi câu tự luận phải lớn hơn 0.");
+      return;
+    }
+    setInvalidEssayIds([]);
+    setFormError("");
+
+    const targetId = draftId;
+    const nextOpenAt = openSchedule.value;
+    const nextCloseAt = closeSchedule.value;
+    const scheduleChanged = nextOpenAt !== initialOpenAt || nextCloseAt !== initialCloseAt;
+
+    let nextAccepting: boolean | undefined;
+    let nextStatusChoice: ExamStatus | undefined;
+
+    if (initialExam && !scheduleChanged) {
+      // Giữ nguyên trạng thái đóng/mở hiện có khi chỉ sửa nội dung hoặc đáp án
+      nextAccepting = initialExam.accepting;
+      nextStatusChoice = initialExam.statusChoice;
+    } else {
+      const now = localStamp();
+      const isScheduled = Boolean(nextOpenAt && nextOpenAt > now);
+      const isExpired = Boolean(nextCloseAt && nextCloseAt <= now);
+      nextAccepting = !isScheduled && !isExpired;
+      nextStatusChoice = undefined;
+      if (initialExam) {
+        rememberManualClose(targetId, false);
+      }
+    }
+
+    const nextExam: ExamExtended = {
+      ...(initialExam ?? {}),
+      id: targetId,
+      slug: draftSlug,
+      classId,
+      title: trimmedTitle,
+      date: examDate || localISODate(),
+      part1: part1.slice(),
+      part2: part2.map((row): [boolean, boolean, boolean, boolean] => [
+        Boolean(row[0]),
+        Boolean(row[1]),
+        Boolean(row[2]),
+        Boolean(row[3]),
+      ]),
+      part3: part3.map((ans) => ans.trim()),
+      part1Point: part1.length > 0 ? part1Point : initialExam?.part1Point,
+      part2Point: part2.length > 0 ? part2Point : initialExam?.part2Point,
+      part3Point: part3.length > 0 ? part3Point : initialExam?.part3Point,
+      essay: normalizedEssay,
+      examFileUrl: examFileUrl || undefined,
+      examFileName: examFileUrl ? examFileName || undefined : undefined,
+      examFileType: examFileUrl ? examFileType || undefined : undefined,
+      openAt: nextOpenAt || undefined,
+      closeAt: nextCloseAt || undefined,
+      accepting: nextAccepting,
+      statusChoice: nextStatusChoice,
+      reveal: initialExam?.reveal,
     };
-    onSave(payload);
-  }
 
-  const sectionPills = [
-    { id: "mcq", label: "Trắc nghiệm A/B/C/D", active: useMcq, toggle: () => setUseMcq((v) => !v) },
-    { id: "tf", label: "Đúng / Sai", active: useTrueFalse, toggle: () => setUseTrueFalse((v) => !v) },
-    { id: "short", label: "Trả lời ngắn", active: useShortAnswer, toggle: () => setUseShortAnswer((v) => !v) },
-    { id: "essay", label: "Tự luận", active: useEssay, toggle: () => setUseEssay((v) => !v) },
-  ];
+    onSave(nextExam as StoredExam);
+  }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-[#0F172A]/45 p-0 sm:items-center sm:p-4">
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-[#CBD5E1] bg-white shadow-xl sm:rounded-2xl">
-        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <span className="grid h-8 w-8 place-items-center rounded-xl bg-[#EFF6FF] text-[#2563EB]">
-              <ListChecks className="h-4 w-4" />
-            </span>
-            <h3 className="font-heading text-base font-extrabold text-[#0F172A] sm:text-lg">
-              {isEditing ? "Sửa phiếu trả lời" : "Tạo phiếu trả lời"}
+    <div
+      onClick={() => {
+        if (!isDirty) onClose();
+      }}
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#0F172A]/50 p-0 backdrop-blur-[1px] sm:p-4"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={initialExam ? "Sửa đề kiểm tra" : "Tạo đề kiểm tra"}
+        onClick={(e) => e.stopPropagation()}
+        className="flex h-full w-full max-w-4xl flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[92vh] sm:rounded-2xl sm:border sm:border-[#CBD5E1]"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3 sm:px-5">
+          <div className="min-w-0">
+            <h3 className="font-heading text-base font-extrabold text-[#0F172A]">
+              {initialExam ? "Sửa đề kiểm tra" : "Tạo đề kiểm tra"}
             </h3>
+            <p className="mt-0.5 text-xs text-[#64748B] tabular-nums">
+              Tổng thang điểm:{" "}
+              <strong className="text-[#2563EB]">{formatScore(grandTotalMax)}đ</strong>
+              {objMaxes.total > 0 ? ` · Trắc nghiệm ${formatScore(objMaxes.total)}đ` : ""}
+              {essayMaxTotal > 0 ? ` · Tự luận ${formatScore(essayMaxTotal)}đ` : ""}
+            </p>
           </div>
           <button
             type="button"
-            aria-label="Đóng"
-            onClick={onClose}
-            className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+            aria-label="Đóng cửa sổ"
+            onClick={requestClose}
+            className="grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          <label className="block text-xs font-semibold text-[#334155]">
-            Tên phiếu trả lời
-            <input
-              value={title}
-              onChange={(event) => {
-                setTitle(event.target.value);
-                if (error) setError("");
-              }}
-              autoFocus
-              className="mt-1 h-10 w-full rounded-xl border border-[#CBD5E1] bg-white px-3 text-sm text-[#0F172A] outline-none focus:border-[#2563EB]"
-            />
-          </label>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
+          {/* Thông tin cơ bản */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+            <div className="space-y-1">
+              <label
+                htmlFor="exam-modal-title"
+                className="block text-xs font-semibold text-[#334155]"
+              >
+                Tên bài kiểm tra
+              </label>
+              <input
+                id="exam-modal-title"
+                type="text"
+                value={title}
+                onChange={(e) => {
+                  markDirty();
+                  setTitle(e.target.value);
+                  if (formError) setFormError("");
+                }}
+                placeholder="vd: Kiểm tra chương Hàm số - Lớp 12A1"
+                className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#0F172A] outline-none focus:border-[#2563EB]"
+              />
+            </div>
 
-          <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 sm:grid-cols-2">
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#334155]">
-                  <Clock className="h-3.5 w-3.5 text-[#2563EB]" />
+            <div className="space-y-1">
+              <span className="block text-xs font-semibold text-[#334155]">Ngày kiểm tra</span>
+              <DateViInput
+                ariaLabel="Ngày kiểm tra"
+                value={examDate}
+                onChange={(nextIso) => {
+                  markDirty();
+                  setExamDate(nextIso);
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Lịch mở/đóng và đính kèm file đề */}
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 lg:grid-cols-2">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="w-28 shrink-0 text-xs font-semibold text-[#334155]">
                   Thời gian mở
                 </span>
-                {openHour || openMinute ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenHour("");
-                      setOpenMinute("");
-                    }}
-                    className="cursor-pointer text-xs font-medium text-[#64748B] hover:text-[#DC2626]"
-                  >
-                    Xóa giờ
-                  </button>
-                ) : null}
-              </div>
-              <div className="mt-1.5 flex items-center gap-1.5">
+                <DateViInput
+                  ariaLabel="Ngày mở đề"
+                  value={openDate}
+                  onChange={(iso) => {
+                    markDirty();
+                    setOpenDate(iso);
+                  }}
+                />
                 <Time24Input
-                  ariaPrefix="Thời gian mở"
+                  ariaLabel="Giờ mở đề"
                   hour={openHour}
                   minute={openMinute}
                   onChange={(h, m) => {
+                    markDirty();
                     setOpenHour(h);
                     setOpenMinute(m);
-                    if (error) setError("");
                   }}
                 />
-                <DateViInput ariaLabel="Ngày mở" isoDate={openDate} onChangeIso={setOpenDate} />
               </div>
-            </div>
 
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#334155]">
-                  <Clock className="h-3.5 w-3.5 text-[#B45309]" />
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="w-28 shrink-0 text-xs font-semibold text-[#334155]">
                   Thời gian đóng
                 </span>
-                {closeHour || closeMinute ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCloseHour("");
-                      setCloseMinute("");
-                    }}
-                    className="cursor-pointer text-xs font-medium text-[#64748B] hover:text-[#DC2626]"
-                  >
-                    Xóa giờ
-                  </button>
-                ) : null}
-              </div>
-              <div className="mt-1.5 flex items-center gap-1.5">
+                <DateViInput
+                  ariaLabel="Ngày đóng đề"
+                  value={closeDate}
+                  onChange={(iso) => {
+                    markDirty();
+                    setCloseDate(iso);
+                  }}
+                />
                 <Time24Input
-                  ariaPrefix="Thời gian đóng"
+                  ariaLabel="Giờ đóng đề"
                   hour={closeHour}
                   minute={closeMinute}
                   onChange={(h, m) => {
+                    markDirty();
                     setCloseHour(h);
                     setCloseMinute(m);
-                    if (error) setError("");
                   }}
                 />
-                <DateViInput ariaLabel="Ngày đóng" isoDate={closeDate} onChangeIso={setCloseDate} />
               </div>
             </div>
-          </div>
 
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-            <span className="text-xs font-bold text-[#0F172A]">Dạng câu hỏi trong bài</span>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {sectionPills.map((pill) => (
-                <button
-                  key={pill.id}
-                  type="button"
-                  aria-pressed={pill.active}
-                  onClick={() => {
-                    pill.toggle();
-                    if (error) setError("");
-                  }}
-                  className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition ${
-                    pill.active
-                      ? "border-[#2563EB] bg-[#2563EB] text-white"
-                      : "border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] hover:text-[#2563EB]"
-                  }`}
-                >
-                  {pill.active ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5 opacity-60" />}
-                  <span>{pill.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+            <div className="flex flex-col justify-center gap-2 border-t border-[#E2E8F0] pt-2.5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#334155]">
+                  <Paperclip className="h-3.5 w-3.5 text-[#2563EB]" />
+                  <span>File đề bài (tùy chọn)</span>
+                </span>
 
-          {useMcq ? (
-            <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
-              <div className="flex items-center justify-between gap-2 border-b border-[#F1F5F9] pb-2.5">
-                <p className="font-heading text-sm font-extrabold text-[#0F172A]">Trắc nghiệm A/B/C/D</p>
-                <div className="inline-flex h-8 items-center rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-0.5">
+                <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-2.5 text-xs font-semibold text-[#334155] transition hover:border-[#2563EB] hover:text-[#2563EB]">
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>{fileBusy ? "Đang tải..." : examFileUrl ? "Đổi file" : "Tải PDF / ảnh"}</span>
+                  <input
+                    type="file"
+                    accept="application/pdf,image/*"
+                    disabled={fileBusy}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0] ?? null;
+                      e.target.value = "";
+                      void handleExamFilePick(picked);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {examFileUrl ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5">
                   <button
                     type="button"
-                    aria-label="Giảm số câu trắc nghiệm"
-                    onClick={() => setPart1((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev))}
-                    disabled={part1.length <= 1}
-                    className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#475569] hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                    onClick={() => {
+                      if (examFileType === "image") {
+                        setZoomImg(examFileUrl);
+                      } else {
+                        window.open(examFileUrl, "_blank", "noopener,noreferrer");
+                      }
+                    }}
+                    className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-xs font-medium text-[#2563EB] hover:underline"
                   >
-                    <Minus className="h-3.5 w-3.5" />
+                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{examFileName || "File đề bài"}</span>
                   </button>
-                  <span className="min-w-[44px] text-center text-xs font-bold text-[#0F172A] tabular-nums">
-                    {part1.length} câu
-                  </span>
                   <button
                     type="button"
-                    aria-label="Tăng số câu trắc nghiệm"
-                    onClick={() => setPart1((prev) => [...prev, "A"])}
-                    className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#475569] hover:bg-white"
+                    aria-label="Gỡ file đề"
+                    onClick={() => {
+                      uploadSeqRef.current += 1;
+                      setFileBusy(false);
+                      markDirty();
+                      setExamFileUrl("");
+                      setExamFileName("");
+                      setExamFileType("");
+                    }}
+                    className="grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626]"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
+              ) : (
+                <p className="text-[11px] text-[#64748B]">
+                  Hỗ trợ PDF hoặc ảnh để xem đối chiếu ngay khi chấm tự luận.
+                </p>
+              )}
+
+              {fileError ? (
+                <p className="text-[11px] font-semibold text-[#B91C1C]">{fileError}</p>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Phần I: Trắc nghiệm A/B/C/D */}
+          <div className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-heading text-sm font-extrabold text-[#0F172A]">
+                  Phần I · Trắc nghiệm A/B/C/D
+                </span>
+                <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-semibold text-[#475569] tabular-nums">
+                  {formatScore(objMaxes.part1)}đ
+                </span>
               </div>
 
-              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {part1.map((answer, index) => (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowPart1Quick((prev) => !prev)}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 font-semibold text-[#475569] hover:border-[#2563EB] hover:text-[#2563EB]"
+                >
+                  <ListChecks className="h-3.5 w-3.5" />
+                  <span>Dán nhanh</span>
+                </button>
+                <label className="inline-flex items-center gap-1.5 text-[#64748B]">
+                  <span>Số câu</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={part1.length}
+                    onChange={(e) => resizePart1(Number(e.target.value) || 0)}
+                    className="h-8 w-14 rounded-lg border border-[#E2E8F0] px-2 text-center font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[#64748B]">
+                  <span>Điểm/câu</span>
+                  <QuestionPointInput
+                    ariaLabel="Điểm mỗi câu Phần I"
+                    value={part1Point}
+                    defaultValue={DEFAULT_QUESTION_POINTS.I}
+                    onChange={(next) => {
+                      markDirty();
+                      setPart1Point(next);
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {showPart1Quick ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg bg-[#F8FAFC] p-2">
+                <input
+                  type="text"
+                  value={part1QuickText}
+                  onChange={(e) => setPart1QuickText(e.target.value)}
+                  placeholder="Dán chuỗi đáp án, vd: ABCDABDC"
+                  className="h-8 min-w-[200px] flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold tracking-wider text-[#0F172A] uppercase outline-none focus:border-[#2563EB]"
+                />
+                <button
+                  type="button"
+                  onClick={applyPart1Quick}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Áp dụng</span>
+                </button>
+              </div>
+            ) : null}
+
+            {part1.length > 0 ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {part1.map((answer, idx) => (
                   <div
-                    key={index}
-                    className="flex items-center justify-between rounded-lg border border-[#F1F5F9] bg-[#F8FAFC]/70 px-2.5 py-1.5"
+                    key={idx}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]/70 px-2.5 py-1.5"
                   >
-                    <span className="text-xs font-semibold text-[#475569] tabular-nums">Câu {index + 1}</span>
-                    <div className="flex gap-1">
+                    <span className="text-xs font-bold text-[#475569] tabular-nums">
+                      {idx + 1}.
+                    </span>
+                    <div className="flex items-center gap-1">
                       {choices.map((choice) => {
-                        const selected = answer === choice;
+                        const active = answer === choice;
                         return (
                           <button
                             key={choice}
                             type="button"
-                            onClick={() =>
-                              setPart1((prev) =>
-                                prev.map((item, itemIndex) => (itemIndex === index ? choice : item)),
-                              )
-                            }
-                            className={`h-7 w-8 cursor-pointer rounded-md border text-xs font-bold transition ${
-                              selected
-                                ? "border-[#2563EB] bg-[#2563EB] text-white"
-                                : "border-[#E2E8F0] bg-white text-[#475569] hover:border-[#2563EB]"
+                            onClick={() => {
+                              markDirty();
+                              setPart1((prev) => prev.map((c, i) => (i === idx ? choice : c)));
+                            }}
+                            className={`h-6 w-6 cursor-pointer rounded-md text-xs font-bold transition ${
+                              active
+                                ? "bg-[#2563EB] text-white"
+                                : "bg-white text-[#475569] ring-1 ring-[#E2E8F0] hover:text-[#2563EB] hover:ring-[#2563EB]"
                             }`}
                           >
                             {choice}
@@ -2940,316 +4834,450 @@ function ExamModal({
                   </div>
                 ))}
               </div>
-            </div>
-          ) : null}
+            ) : (
+              <p className="text-xs text-[#94A3B8]">Không có câu hỏi Phần I.</p>
+            )}
+          </div>
 
-          {useTrueFalse ? (
-            <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
-              <div className="flex items-center justify-between gap-2 border-b border-[#F1F5F9] pb-2.5">
-                <p className="font-heading text-sm font-extrabold text-[#0F172A]">Đúng / Sai</p>
-                <div className="inline-flex h-8 items-center rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-0.5">
-                  <button
-                    type="button"
-                    aria-label="Giảm số câu Đúng/Sai"
-                    onClick={() => setPart2((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev))}
-                    disabled={part2.length <= 1}
-                    className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#475569] hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="min-w-[44px] text-center text-xs font-bold text-[#0F172A] tabular-nums">
-                    {part2.length} câu
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Tăng số câu Đúng/Sai"
-                    onClick={() => setPart2((prev) => [...prev, [true, true, true, true]])}
-                    className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#475569] hover:bg-white"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+          {/* Phần II: Đúng / Sai */}
+          <div className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-heading text-sm font-extrabold text-[#0F172A]">
+                  Phần II · Đúng / Sai
+                </span>
+                <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-semibold text-[#475569] tabular-nums">
+                  {formatScore(objMaxes.part2)}đ
+                </span>
               </div>
 
-              <div className="mt-3 space-y-2">
-                {part2.map((answers, index) => (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="inline-flex items-center gap-1.5 text-[#64748B]">
+                  <span>Số câu</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={part2.length}
+                    onChange={(e) => resizePart2(Number(e.target.value) || 0)}
+                    className="h-8 w-14 rounded-lg border border-[#E2E8F0] px-2 text-center font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[#64748B]">
+                  <span>Điểm/câu</span>
+                  <QuestionPointInput
+                    ariaLabel="Điểm tối đa mỗi câu Phần II"
+                    value={part2Point}
+                    defaultValue={DEFAULT_QUESTION_POINTS.II}
+                    onChange={(next) => {
+                      markDirty();
+                      setPart2Point(next);
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {part2.length > 0 ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {part2.map((flags, qIdx) => (
                   <div
-                    key={index}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F1F5F9] bg-[#F8FAFC]/70 px-3 py-2"
+                    key={qIdx}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]/70 px-3 py-2"
                   >
-                    <span className="text-xs font-bold text-[#0F172A]">Câu {index + 1}</span>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {answers.map((answer, statement) => (
-                        <button
-                          key={statement}
-                          type="button"
-                          onClick={() =>
-                            setPart2((prev) =>
-                              prev.map((row, rowIndex) =>
-                                rowIndex === index
-                                  ? (row.map((item, itemIndex) => (itemIndex === statement ? !item : item)) as [
-                                      boolean,
-                                      boolean,
-                                      boolean,
-                                      boolean,
-                                    ])
-                                  : row,
-                              ),
-                            )
-                          }
-                          className={`h-7 cursor-pointer rounded-md border px-2 text-xs font-bold transition ${
-                            answer
-                              ? "border-[#2563EB] bg-[#2563EB] text-white"
-                              : "border-[#CBD5E1] bg-white text-[#64748B]"
-                          }`}
-                        >
-                          {["a", "b", "c", "d"][statement]}) {answer ? "Đúng" : "Sai"}
-                        </button>
-                      ))}
+                    <span className="text-xs font-bold text-[#0F172A]">
+                      Câu {part1.length + qIdx + 1}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {(["a", "b", "c", "d"] as const).map((sub, subIdx) => {
+                        const isTrue = flags[subIdx];
+                        return (
+                          <button
+                            key={sub}
+                            type="button"
+                            onClick={() => {
+                              markDirty();
+                              setPart2((prev) =>
+                                prev.map((row, i) => {
+                                  if (i !== qIdx) return row;
+                                  const next: [boolean, boolean, boolean, boolean] = [...row];
+                                  next[subIdx] = !next[subIdx];
+                                  return next;
+                                }),
+                              );
+                            }}
+                            className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-bold transition ${
+                              isTrue
+                                ? "bg-[#ECFDF5] text-[#15803D] ring-1 ring-[#86EFAC]"
+                                : "bg-[#FEF2F2] text-[#B91C1C] ring-1 ring-[#FECACA]"
+                            }`}
+                          >
+                            <span className="font-semibold opacity-75">{sub}:</span>
+                            <span>{isTrue ? "Đ" : "S"}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}
               </div>
-            </div>
-          ) : null}
+            ) : (
+              <p className="text-xs text-[#94A3B8]">Không có câu hỏi Phần II.</p>
+            )}
+          </div>
 
-          {useShortAnswer ? (
-            <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
-              <div className="flex items-center justify-between gap-2 border-b border-[#F1F5F9] pb-2.5">
-                <p className="font-heading text-sm font-extrabold text-[#0F172A]">Trả lời ngắn</p>
-                <div className="inline-flex h-8 items-center rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-0.5">
-                  <button
-                    type="button"
-                    aria-label="Giảm số câu trả lời ngắn"
-                    onClick={() => setPart3((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev))}
-                    disabled={part3.length <= 1}
-                    className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#475569] hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="min-w-[44px] text-center text-xs font-bold text-[#0F172A] tabular-nums">
-                    {part3.length} câu
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Tăng số câu trả lời ngắn"
-                    onClick={() => setPart3((prev) => [...prev, ""])}
-                    className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#475569] hover:bg-white"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+          {/* Phần III: Trả lời ngắn */}
+          <div className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-heading text-sm font-extrabold text-[#0F172A]">
+                  Phần III · Trả lời ngắn
+                </span>
+                <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-semibold text-[#475569] tabular-nums">
+                  {formatScore(objMaxes.part3)}đ
+                </span>
               </div>
 
-              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {part3.map((answer, index) => (
-                  <label
-                    key={index}
-                    className="flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#475569]"
-                  >
-                    <span className="shrink-0">C{index + 1}:</span>
-                    <input
-                      value={answer}
-                      inputMode="decimal"
-                      onChange={(event) => {
-                        const commaOnly = event.target.value.replace(/\./g, ",");
-                        setPart3((prev) =>
-                          prev.map((item, itemIndex) => (itemIndex === index ? commaOnly : item)),
-                        );
-                      }}
-                      className="w-full min-w-0 bg-transparent font-bold text-[#0F172A] outline-none"
-                    />
-                  </label>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="inline-flex items-center gap-1.5 text-[#64748B]">
+                  <span>Số câu</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={part3.length}
+                    onChange={(e) => resizePart3(Number(e.target.value) || 0)}
+                    className="h-8 w-14 rounded-lg border border-[#E2E8F0] px-2 text-center font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[#64748B]">
+                  <span>Điểm/câu</span>
+                  <QuestionPointInput
+                    ariaLabel="Điểm mỗi câu Phần III"
+                    value={part3Point}
+                    defaultValue={DEFAULT_QUESTION_POINTS.III}
+                    onChange={(next) => {
+                      markDirty();
+                      setPart3Point(next);
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {part3.length > 0 ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {part3.map((ans, idx) => (
+                  <ShortAnswerKeyCard
+                    key={idx}
+                    index={idx}
+                    label={`Câu ${part1.length + part2.length + idx + 1}`}
+                    value={ans}
+                    invalid={invalidPart3Idx.includes(idx)}
+                    onChange={(next) => {
+                      markDirty();
+                      setInvalidPart3Idx((prev) => prev.filter((i) => i !== idx));
+                      setPart3((prev) => prev.map((v, i) => (i === idx ? next : v)));
+                    }}
+                    onRemove={() => {
+                      markDirty();
+                      setInvalidPart3Idx([]);
+                      setPart3((prev) => prev.filter((_, i) => i !== idx));
+                    }}
+                  />
                 ))}
               </div>
-            </div>
-          ) : null}
+            ) : (
+              <p className="text-xs text-[#94A3B8]">Không có câu hỏi Phần III.</p>
+            )}
+          </div>
 
-          {useEssay ? (
-            <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/35 p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DBEAFE] pb-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#2563EB] text-white">
-                    <FileText className="h-3.5 w-3.5" />
-                  </span>
-                  <p className="font-heading text-sm font-extrabold text-[#0F172A]">
-                    Tự luận · Lời giải mẫu cho AI
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={addEssayQuestion}
-                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Thêm câu tự luận</span>
-                </button>
+          {/* Phần Tự luận */}
+          <div className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-heading text-sm font-extrabold text-[#0F172A]">
+                  Tự luận ({essay.length})
+                </span>
+                <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-semibold text-[#475569] tabular-nums">
+                  {formatScore(essayMaxTotal)}đ
+                </span>
               </div>
 
-              <div className="mt-3 space-y-3">
-                {essay.map((item, index) => {
-                  const isEmpty = !item.sampleSolutionText.trim() && item.sampleSolutionImages.length === 0;
+              <button
+                type="button"
+                onClick={addEssayQuestion}
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-[#2563EB] bg-white px-2.5 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Thêm câu tự luận</span>
+              </button>
+            </div>
+
+            {essay.length === 0 ? (
+              <p className="text-xs text-[#94A3B8]">
+                Chưa có câu tự luận. Bấm &quot;Thêm câu tự luận&quot; nếu bài có phần tự luận.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {essay.map((eq, idx) => {
+                  const isBadScore = invalidEssayIds.includes(eq.id);
                   return (
                     <div
-                      key={item.id}
-                      onPaste={(e) => handleSolutionPaste(item.id, e)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const dropped = Array.from(e.dataTransfer.files || []);
-                        void appendSolutionImages(item.id, dropped);
-                      }}
-                      className="rounded-xl border border-[#CBD5E1] bg-white p-3"
+                      key={eq.id}
+                      className={`space-y-2.5 rounded-xl border p-3 ${
+                        isBadScore
+                          ? "border-[#FCA5A5] bg-[#FEF2F2]/30"
+                          : "border-[#E2E8F0] bg-[#F8FAFC]/60"
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-heading text-xs font-extrabold text-[#0F172A]">
-                          Câu {index + 1}
+                          Tự luận · Câu {idx + 1}
                         </span>
 
                         <div className="flex items-center gap-2">
                           <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569]">
-                            <span>Điểm tối đa:</span>
+                            <span>Điểm tối đa</span>
                             <input
-                              type="number"
-                              step="0.25"
-                              min="0.25"
-                              max="10"
-                              value={item.maxScore}
-                              onChange={(e) =>
-                                updateEssay(item.id, {
-                                  maxScore: Math.max(0.25, Number(e.target.value) || 0.25),
-                                })
-                              }
-                              className="h-7 w-16 rounded-lg border border-[#CBD5E1] px-2 text-center text-xs font-bold text-[#0F172A] outline-none focus:border-[#2563EB]"
+                              type="text"
+                              inputMode="decimal"
+                              aria-label={`Điểm tối đa câu tự luận ${idx + 1}`}
+                              value={essayMaxTexts[eq.id] ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                if (!/^[0-9.,\s]*$/.test(raw)) return;
+                                markDirty();
+                                setInvalidEssayIds((prev) => prev.filter((id) => id !== eq.id));
+                                setEssayMaxTexts((prev) => ({ ...prev, [eq.id]: raw }));
+                              }}
+                              onBlur={() => {
+                                const raw = (essayMaxTexts[eq.id] ?? "")
+                                  .trim()
+                                  .replace(/\s/g, "")
+                                  .replace(",", ".");
+                                const num = Number(raw);
+                                if (raw && Number.isFinite(num) && num > 0) {
+                                  const rounded = Math.round(num * 100) / 100;
+                                  setEssayMaxTexts((prev) => ({
+                                    ...prev,
+                                    [eq.id]: formatScore(rounded),
+                                  }));
+                                  setEssay((prev) =>
+                                    prev.map((item) =>
+                                      item.id === eq.id ? { ...item, maxScore: rounded } : item,
+                                    ),
+                                  );
+                                }
+                              }}
+                              placeholder="vd: 1,5"
+                              className={`h-8 w-16 rounded-lg border bg-white px-2 text-center text-xs font-bold text-[#0F172A] tabular-nums outline-none ${
+                                isBadScore
+                                  ? "border-[#DC2626]"
+                                  : "border-[#E2E8F0] focus:border-[#2563EB]"
+                              }`}
                             />
                           </label>
 
-                          {essay.length > 1 ? (
-                            <button
-                              type="button"
-                              aria-label="Xóa câu này"
-                              onClick={() => removeEssay(item.id)}
-                              className="grid h-7 w-7 cursor-pointer place-items-center rounded-lg text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626]"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          ) : null}
+                          <button
+                            type="button"
+                            aria-label={`Xóa câu tự luận ${idx + 1}`}
+                            onClick={() => removeEssayQuestion(eq.id)}
+                            className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#DC2626]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
 
-                      <div
-                        onClick={(e) => e.currentTarget.querySelector("textarea")?.focus()}
-                        className="relative mt-2.5 min-h-[124px] cursor-text rounded-xl border border-[#CBD5E1] bg-white p-2.5 focus-within:border-[#2563EB]"
-                      >
-                        <input
-                          ref={(el) => {
-                            fileInputsRef.current[item.id] = el;
-                          }}
-                          type="file"
-                          accept="image/*"
-                          multiple
-                          className="hidden"
-                          onChange={(e) => {
-                            const selectedFiles = Array.from(e.target.files || []);
-                            void appendSolutionImages(item.id, selectedFiles);
-                            e.target.value = "";
-                          }}
-                        />
+                      <textarea
+                        rows={3}
+                        value={eq.sampleSolutionText}
+                        onPaste={(e) => handleSolutionPaste(eq.id, e)}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          markDirty();
+                          setEssay((prev) =>
+                            prev.map((item) =>
+                              item.id === eq.id ? { ...item, sampleSolutionText: nextVal } : item,
+                            ),
+                          );
+                        }}
+                        onBlur={(e) => {
+                          const cleaned = sanitizePastedSolution(e.currentTarget.value);
+                          if (cleaned !== eq.sampleSolutionText) {
+                            setEssay((prev) =>
+                              prev.map((item) =>
+                                item.id === eq.id ? { ...item, sampleSolutionText: cleaned } : item,
+                              ),
+                            );
+                          }
+                        }}
+                        placeholder="Nhập hoặc dán lời giải mẫu, barem chấm từng ý (có thể dán ảnh trực tiếp bằng Ctrl+V)..."
+                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs leading-relaxed text-[#0F172A] outline-none focus:border-[#2563EB]"
+                      />
 
-                        {isEmpty ? (
-                          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                fileInputsRef.current[item.id]?.click();
-                              }}
-                              className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
-                            >
-                              <ImagePlus className="h-4 w-4" />
-                              <span>Tải/Copy ảnh vào đây</span>
-                            </button>
-                          </div>
-                        ) : null}
-
-                        <textarea
-                          rows={isEmpty ? 4 : 3}
-                          aria-label={`Lời giải mẫu Câu ${index + 1}`}
-                          value={item.sampleSolutionText}
-                          onChange={(e) => handleSolutionTextChange(item.id, e.target.value)}
-                          className="relative z-10 block w-full resize-y bg-transparent text-xs leading-relaxed text-[#0F172A] outline-none"
-                        />
-
-                        {item.sampleSolutionImages.length > 0 ? (
-                          <div className="relative z-20 mt-2 flex flex-wrap gap-2">
-                            {item.sampleSolutionImages.map((imgSrc, imgIndex) => (
-                              <div key={imgIndex} className="relative inline-block">
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={imgSrc}
-                                  alt={`Lời giải mẫu ${imgIndex + 1}`}
-                                  className="h-28 max-w-[200px] rounded-lg border border-[#CBD5E1] bg-white object-contain"
-                                />
-                                <button
-                                  type="button"
-                                  aria-label="Xóa ảnh này"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    removeSolutionImage(item.id, imgIndex);
-                                  }}
-                                  className="absolute -top-2 -right-2 grid h-6 w-6 cursor-pointer place-items-center rounded-full border border-[#E2E8F0] bg-white text-[#DC2626] shadow-sm hover:bg-[#FEF2F2]"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
-
-                        {!isEmpty ? (
-                          <div className="relative z-20 mt-2 flex justify-end">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                fileInputsRef.current[item.id]?.click();
-                              }}
-                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-xs font-semibold text-[#2563EB] hover:border-[#2563EB] hover:bg-[#EFF6FF]"
-                            >
-                              <ImagePlus className="h-3.5 w-3.5" />
-                              <span>Tải/Copy ảnh vào đây</span>
-                            </button>
-                          </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-2.5 text-xs font-semibold text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]">
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          <span>Thêm ảnh lời giải ({eq.sampleSolutionImages.length}/6)</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            onChange={(e) => {
+                              const list = Array.from(e.target.files ?? []);
+                              e.target.value = "";
+                              void appendEssayImages(eq.id, list);
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                        {essayImageBusyCount > 0 ? (
+                          <span className="text-[11px] font-medium text-[#64748B]">
+                            Đang nén ảnh...
+                          </span>
                         ) : null}
                       </div>
+
+                      {eq.sampleSolutionImages.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {eq.sampleSolutionImages.map((src, imgIdx) => (
+                            <div
+                              key={imgIdx}
+                              className="group relative h-20 w-20 overflow-hidden rounded-lg border border-[#E2E8F0] bg-white"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={src}
+                                alt={`Ảnh lời giải Câu ${idx + 1} - ${imgIdx + 1}`}
+                                onClick={() => setZoomImg(src)}
+                                className="h-full w-full cursor-zoom-in object-cover"
+                              />
+                              <button
+                                type="button"
+                                aria-label="Phóng to ảnh lời giải"
+                                onClick={() => setZoomImg(src)}
+                                className="absolute bottom-1 left-1 grid h-5 w-5 cursor-pointer place-items-center rounded bg-[#0F172A]/70 text-white opacity-0 transition group-hover:opacity-100"
+                              >
+                                <ZoomIn className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Xóa ảnh lời giải"
+                                onClick={() => {
+                                  markDirty();
+                                  setEssay((prev) =>
+                                    prev.map((item) =>
+                                      item.id === eq.id
+                                        ? {
+                                            ...item,
+                                            sampleSolutionImages: item.sampleSolutionImages.filter(
+                                              (_, i) => i !== imgIdx,
+                                            ),
+                                          }
+                                        : item,
+                                    ),
+                                  );
+                                }}
+                                className="absolute top-1 right-1 grid h-5 w-5 cursor-pointer place-items-center rounded bg-[#DC2626] text-white"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}
               </div>
-            </div>
-          ) : null}
-
-          {error ? <p className="text-xs font-semibold text-[#B91C1C]">{error}</p> : null}
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
+        {/* Cảnh báo lỗi hoặc xác nhận bỏ thay đổi */}
+        {formError ? (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center gap-2 border-t border-[#FECACA] bg-[#FEF2F2] px-4 py-2 text-xs font-semibold text-[#991B1B] sm:px-5"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{formError}</span>
+          </div>
+        ) : null}
+
+        {confirmDiscard ? (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#FDE68A] bg-[#FFFBEB] px-4 py-2.5 text-xs sm:px-5">
+            <span className="font-semibold text-[#92400E]">
+              Bạn có thay đổi chưa lưu. Đóng và bỏ các thay đổi này?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscard(false)}
+                className="h-7 cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-2.5 font-semibold text-[#334155]"
+              >
+                Tiếp tục sửa
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-7 cursor-pointer rounded-lg bg-[#DC2626] px-2.5 font-semibold text-white hover:bg-[#B91C1C]"
+              >
+                Đóng &amp; bỏ
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 sm:px-5">
           <button
             type="button"
-            onClick={onClose}
-            className="h-9 cursor-pointer rounded-xl border border-[#CBD5E1] bg-white px-4 text-xs font-semibold text-[#475569] hover:bg-[#F1F5F9]"
+            onClick={requestClose}
+            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3.5 text-xs font-semibold text-[#475569] hover:bg-[#F1F5F9]"
           >
-            Hủy
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Hủy</span>
           </button>
+
           <button
             type="button"
-            onClick={save}
-            className="h-9 cursor-pointer rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+            disabled={fileBusy || essayImageBusyCount > 0}
+            onClick={handleSubmit}
+            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isEditing ? "Cập nhật phiếu" : "Lưu phiếu"}
+            <Check className="h-3.5 w-3.5" />
+            <span>{initialExam ? "Lưu thay đổi" : "Lưu đề kiểm tra"}</span>
           </button>
         </div>
       </div>
+
+      {zoomImg ? (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            setZoomImg(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/85 p-4"
+        >
+          <button
+            type="button"
+            aria-label="Đóng ảnh phóng to"
+            onClick={() => setZoomImg(null)}
+            className="fixed top-4 right-4 grid h-10 w-10 cursor-pointer place-items-center rounded-full bg-white text-[#0F172A]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={zoomImg}
+            alt="Phóng to ảnh"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] max-w-full rounded-xl bg-white object-contain"
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

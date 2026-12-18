@@ -257,8 +257,15 @@ export function MonthYearPicker({
     function onPointer(event: MouseEvent) {
       if (!boxRef.current?.contains(event.target as Node)) setOpen(false);
     }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
     window.addEventListener("mousedown", onPointer);
-    return () => window.removeEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   function stepMonth(delta: number) {
@@ -270,7 +277,7 @@ export function MonthYearPicker({
 
   return (
     <div className="relative" ref={boxRef}>
-      <div className="inline-flex h-10 items-center rounded-xl border border-[#CBD5E1] bg-white p-0.5">
+      <div className="inline-flex h-10 items-center rounded-xl border border-[#E2E8F0] bg-white p-0.5">
         <button
           type="button"
           aria-label="Tháng trước"
@@ -301,7 +308,7 @@ export function MonthYearPicker({
       </div>
 
       {open ? (
-        <div className="absolute right-0 z-30 mt-1.5 w-64 rounded-2xl border border-[#E2E8F0] bg-white p-3 shadow-lg">
+        <div className="absolute right-0 z-50 mt-1.5 w-64 rounded-2xl border border-[#E2E8F0] bg-white p-3 shadow-lg">
           <div className="flex items-center justify-between pb-2">
             <button
               type="button"
@@ -336,8 +343,8 @@ export function MonthYearPicker({
                   }}
                   className={`h-9 cursor-pointer rounded-lg text-xs font-semibold tabular-nums transition ${
                     active
-                      ? "bg-[#2563EB] text-white"
-                      : "border border-[#F1F5F9] bg-[#F8FAFC] text-[#0F172A] hover:border-[#BFDBFE] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                      ? "border border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB]"
+                      : "border border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F8FAFC]"
                   }`}
                 >
                   T{m}

@@ -1382,6 +1382,8 @@ function AddStudentsModal({
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 placeholder="Nguyễn Văn A"
+                spellCheck={false}
+                autoCorrect="off"
                 autoFocus
                 className="mt-1 h-10 w-full rounded-xl border border-[#CBD5E1] px-3 text-sm outline-none focus:border-[#2563EB]"
               />
@@ -1468,6 +1470,8 @@ function EditStudentModal({
             <input
               value={name}
               onChange={(event) => setName(event.target.value)}
+              spellCheck={false}
+              autoCorrect="off"
               autoFocus
               className="mt-1 h-10 w-full rounded-xl border border-[#CBD5E1] px-3 text-sm outline-none focus:border-[#2563EB]"
             />
@@ -2028,7 +2032,7 @@ function ClassFields({
     >
       <label className="block text-xs font-medium text-[#475569]">
         Tên lớp
-        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Toán 12A1" autoFocus className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm outline-none focus:border-[#2563EB]" />
+        <input value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoCorrect="off" placeholder="Toán 12A1" autoFocus className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm outline-none focus:border-[#2563EB]" />
       </label>
       <label className="block text-xs font-medium text-[#475569]">
         Đơn giá mỗi buổi (VNĐ)

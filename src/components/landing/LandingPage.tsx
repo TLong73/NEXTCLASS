@@ -40,6 +40,8 @@ const TRUST_POINTS = ["Không cần thẻ tín dụng", "Bảo mật nội dung 
 
 const COMPARE_COLS = "md:grid-cols-[0.95fr_1.15fr_1.15fr]";
 
+const SHOW_REVIEWS = false;
+
 export function LandingPage() {
   return (
     <div className="min-h-screen bg-white text-[#0F172A] antialiased">
@@ -49,13 +51,14 @@ export function LandingPage() {
         <Comparison />
         <Journey />
         <Pricing />
-        <Reviews />
+        {SHOW_REVIEWS ? <Reviews /> : null}
         <Faq />
       </main>
       <SiteFooter />
     </div>
   );
 }
+
 
 function SectionHeading({ title, subtitle }: { title: string; subtitle?: string }) {
   return (
@@ -71,7 +74,6 @@ function SectionHeading({ title, subtitle }: { title: string; subtitle?: string 
 function Hero() {
   return (
     <section className="relative isolate overflow-hidden bg-[#F8FAFC]">
-      {/* Lớp lưới chấm bi đồng bộ với các section bên dưới */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 -z-10"
@@ -80,26 +82,24 @@ function Hero() {
           backgroundSize: "22px 22px",
         }}
       />
-
-      {/* Vầng sáng xanh nhạt lan từ trên xuống giống phần So sánh & Bảng giá */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(ellipse_85%_60%_at_50%_0%,rgba(59,130,246,0.10),transparent_72%)]"
       />
 
-      <div className="mx-auto grid max-w-6xl items-center gap-10 px-4 py-10 sm:px-6 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)] lg:gap-12 lg:py-14">
+      <div className="mx-auto grid max-w-7xl items-center gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[minmax(0,0.78fr)_minmax(0,1.22fr)] lg:gap-10 lg:py-12">
         <div>
           <p className="inline-flex rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-1.5 text-xs font-semibold text-[#2563EB]">
             Giải pháp quản lý cho cơ sở bồi dưỡng và giáo viên
           </p>
-          <h1 className="font-heading mt-5 text-balance text-[2rem] font-extrabold leading-[1.12] tracking-tight text-[#0F172A] sm:text-5xl lg:text-[3.25rem]">
+          <h1 className="font-heading mt-5 text-balance text-[2rem] font-extrabold leading-[1.12] tracking-tight text-[#0F172A] sm:text-5xl lg:text-[2.75rem] xl:text-[3rem]">
             Quản lý lớp, chấm bài cùng AI và thu học phí{" "}
             <span className="text-[#2563EB]">nhanh gọn.</span>
           </h1>
-          <p className="mt-5 max-w-xl text-lg leading-7 text-[#475569]">
+          <p className="mt-4 max-w-xl text-lg leading-7 text-[#475569]">
             Vận hành lớp học khó — Đã có NextClass lo.
           </p>
-          <ul className="mt-7 space-y-3 text-sm font-medium text-[#334155] sm:text-base">
+          <ul className="mt-6 space-y-3 text-sm font-medium text-[#334155] sm:text-base">
             {TRUST_POINTS.map((point) => (
               <li key={point} className="flex items-center gap-2.5">
                 <Check className="h-4 w-4 shrink-0 text-[#2563EB]" strokeWidth={2.5} aria-hidden="true" />
@@ -114,6 +114,8 @@ function Hero() {
     </section>
   );
 }
+
+
 
 const ROW_VISUALS = [
   {
@@ -368,7 +370,7 @@ function Journey() {
             Bắt đầu ngay
           </h2>
           <p className="mt-2.5 max-w-xl text-base leading-7 text-slate-600">
-            Ba bước gọn nhẹ để đưa lớp học lên NextClass mà không làm gián đoạn lịch dạy
+            Ba bước để đưa lớp học lên NextClass mà không làm gián đoạn lịch dạy
           </p>
 
           <ol className="relative mt-8 space-y-4">
@@ -454,7 +456,7 @@ function Pricing() {
             renew="Gia hạn từ năm thứ 2: 1.500.000đ/năm"
             plan="classroom"
             features={PLUS_FEATURES}
-            actionLabel="Dùng thử gói Plus 7 ngày miễn phí"
+            actionLabel="Dùng thử gói Plus 30 ngày miễn phí"
             actionVariant="dark"
           />
           <PriceCard
@@ -465,7 +467,7 @@ function Pricing() {
             plan="pro"
             badge="Khuyên dùng"
             features={PRO_FEATURES}
-            actionLabel="Dùng thử gói Pro 7 ngày miễn phí"
+            actionLabel="Dùng thử gói Pro 30 ngày miễn phí"
             actionVariant="solid"
             featured
           />
@@ -950,7 +952,7 @@ function SiteFooter() {
 
         <FooterCol title="Hỗ trợ">
           <FooterLink href="#hoi-dap">Hỏi đáp</FooterLink>
-          <FooterLink href="#danh-gia">Đánh giá</FooterLink>
+          {/* <FooterLink href="#danh-gia">Đánh giá</FooterLink> */}
           <FooterLink href="/dieu-khoan">Điều khoản sử dụng</FooterLink>
           <FooterLink href="/chinh-sach">Chính sách bảo mật</FooterLink>
         </FooterCol>

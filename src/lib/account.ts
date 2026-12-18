@@ -30,7 +30,7 @@ export async function signInWithGoogle() {
   }
   const { data } = await supabase.auth.signInWithOAuth({
     provider: "google",
-    options: { redirectTo: `${window.location.origin}/demo` },
+    options: { redirectTo: `${window.location.origin}/auth/callback` },
   });
   if (data?.url) window.location.assign(data.url);
 }

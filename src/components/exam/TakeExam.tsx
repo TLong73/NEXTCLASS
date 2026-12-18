@@ -13,6 +13,7 @@ import {
   X,
   ZoomIn,
 } from "lucide-react";
+import { ExamFileViewer } from "@/components/exam/ExamFileViewer";
 import { NextClassLogo } from "@/components/NextClassLogo";
 import { examSlug, useClassRoom, type StoredExam } from "@/lib/classStore";
 import { formatScore } from "@/lib/format";
@@ -28,7 +29,6 @@ import {
 } from "@/lib/examStore";
 
 const choices: Choice[] = ["A", "B", "C", "D"];
-const MAX_PART3_QUESTIONS = 4;
 
 type EssayQuestionItem = {
   id: string;
@@ -41,6 +41,12 @@ type StoredExamExtended = StoredExam & {
   openAt?: string;
   closeAt?: string;
   essay?: EssayQuestionItem[];
+  examFileUrl?: string;
+  examFileName?: string;
+  examFileType?: "pdf" | "image";
+  part1Point?: number;
+  part2Point?: number;
+  part3Point?: number;
 };
 
 type EssayDraftEntry = {
@@ -58,14 +64,15 @@ type ProgressGroup = {
   nodes: ProgressNode[];
 };
 
-function paperOf(exam: StoredExam): Exam {
+function paperOf(exam: StoredExamExtended): Exam {
   return {
     title: exam.title,
     part1: exam.part1.map((answer, index) => ({ id: index + 1, answer, solution: "" })),
     part2: exam.part2.map((answers, index) => ({ id: index + 1, answers, solution: "" })),
-    part3: exam.part3
-      .slice(0, MAX_PART3_QUESTIONS)
-      .map((answer, index) => ({ id: index + 1, answer, solution: "" })),
+    part3: exam.part3.map((answer, index) => ({ id: index + 1, answer, solution: "" })),
+    part1Point: exam.part1Point,
+    part2Point: exam.part2Point,
+    part3Point: exam.part3Point,
   };
 }
 
@@ -91,6 +98,21 @@ function formatCountdown(ms: number): string {
 function hasPart3Answer(raw?: string): boolean {
   if (!raw) return false;
   return raw.replace(/-/g, "").trim().length > 0;
+}
+
+function localStampToMs(stamp: string) {
+  const [datePart, timePart = "00:00"] = stamp.split("T");
+  const [year, month, day] = datePart.split("-").map(Number);
+  const [hour, minute] = timePart.split(":").map(Number);
+  if (!year || !month || !day) return Number.NaN;
+  return new Date(year, month - 1, day, hour || 0, minute || 0, 0, 0).getTime();
+}
+
+function formatOpenLabel(stamp?: string) {
+  if (!stamp) return "";
+  const [datePart, timePart = ""] = stamp.split("T");
+  const [year, month, day] = datePart.split("-");
+  return `${timePart.slice(0, 5)} ngày ${day}/${month}/${year}`;
 }
 
 function normalizePart3Value(raw?: string): string {
@@ -182,12 +204,12 @@ export function TakeExam({ slug }: { slug: string }) {
   }, [room.ready, essayReady, classExam, legacyEssayExam, draftRestored]);
 
   const activeSheet = useMemo(
-    () => sheet ?? (classExam ? blank(classExam) : null),
+    () => (classExam ? alignSheet(classExam, sheet) : null),
     [sheet, classExam],
   );
 
   useEffect(() => {
-    if (!draftRestored || done) return;
+    if (!draftRestored || done || !sheet) return;
     const targetId = classExam?.id ?? legacyEssayExam?.id;
     if (!targetId) return;
     try {
@@ -202,7 +224,7 @@ export function TakeExam({ slug }: { slug: string }) {
     } catch {
       // Bỏ qua nếu ảnh vượt dung lượng localStorage
     }
-  }, [draftRestored, done, classExam, legacyEssayExam, studentId, essayDrafts, activeSheet]);
+  }, [draftRestored, done, sheet, classExam, legacyEssayExam, studentId, essayDrafts, activeSheet]);
 
   function clearDraft(targetId: string) {
     try {
@@ -211,6 +233,19 @@ export function TakeExam({ slug }: { slug: string }) {
       // Bỏ qua
     }
   }
+
+  useEffect(() => {
+    if (!draftRestored || done || !studentId) return;
+    const examId = classExam?.id ?? legacyEssayExam?.id;
+    if (!examId) return;
+    const taken =
+      room.state.attempts.some((item) => item.examId === examId && item.studentId === studentId) ||
+      loadSubmissions().some((item) => item.examId === examId && item.studentId === studentId);
+    if (!taken) return;
+    setStudentId("");
+    setNameLocked(false);
+    clearDraft(examId);
+  }, [draftRestored, done, classExam, legacyEssayExam, studentId, room.state.attempts]);
 
   function jumpToQuestion(anchorId: string) {
     const el = document.getElementById(anchorId);
@@ -266,10 +301,11 @@ export function TakeExam({ slug }: { slug: string }) {
   // =========================================================================
   if (classExam && activeSheet) {
     const exam = classExam;
+    const withFile = Boolean(exam.examFileUrl);
     const students = room.studentsFor(exam.classId);
     const student = students.find((item) => item.id === studentId) ?? null;
     const className = room.state.classes.find((item) => item.id === exam.classId)?.name ?? "Lớp";
-    const part3Items = exam.part3.slice(0, MAX_PART3_QUESTIONS);
+    const part3Items = exam.part3;
     const essayQuestions = exam.essay ?? [];
 
     const hasPart1 = exam.part1.length > 0;
@@ -289,12 +325,18 @@ export function TakeExam({ slug }: { slug: string }) {
       return idx >= 0 ? `Phần ${romanNumerals[idx]} · ${label}` : label;
     };
 
-    const closeTimestamp = exam.closeAt ? new Date(exam.closeAt).getTime() : null;
-    const remainingMs =
-      closeTimestamp && Number.isFinite(closeTimestamp) ? closeTimestamp - nowMs : null;
+    const openTimestamp = exam.openAt ? localStampToMs(exam.openAt) : null;
+    const closeTimestamp = exam.closeAt ? localStampToMs(exam.closeAt) : null;
+    const notYetOpen = openTimestamp !== null && openTimestamp > nowMs;
+    const remainingMs = closeTimestamp !== null ? closeTimestamp - nowMs : null;
     const isTimeExpired = remainingMs !== null && remainingMs <= 0;
 
-    if ((exam.accepting === false || isTimeExpired) && !done) {
+    const heldClosed = exam.statusChoice === "closed";
+    const heldScheduled = exam.statusChoice === "scheduled";
+    const heldOpen = exam.statusChoice === "open";
+    const blocked = heldOpen ? false : heldScheduled || heldClosed || notYetOpen || exam.accepting === false || isTimeExpired;
+
+    if (blocked && !done) {
       return (
         <main className="min-h-screen bg-[#F8FAFC] px-4 py-8 text-[#0F172A]">
           <div className="mx-auto max-w-md">
@@ -305,9 +347,11 @@ export function TakeExam({ slug }: { slug: string }) {
               </div>
               <h1 className="font-heading mt-3 text-xl font-extrabold">Đã khóa nộp bài</h1>
               <p className="mt-2 text-sm leading-6 text-[#475569]">
-                {isTimeExpired
-                  ? `Đã hết thời gian làm bài cho ${exam.title}.`
-                  : `Thầy cô đã khóa ${exam.title}.`}
+                {heldScheduled || (!heldClosed && notYetOpen)
+                  ? `${exam.title} chưa mở${exam.openAt ? `. Mở lúc ${formatOpenLabel(exam.openAt)}` : ""}.`
+                  : isTimeExpired && !heldClosed
+                    ? `Đã hết thời gian làm bài cho ${exam.title}.`
+                    : `Thầy cô đã khóa ${exam.title}.`}
               </p>
             </div>
           </div>
@@ -322,7 +366,7 @@ export function TakeExam({ slug }: { slug: string }) {
         nodes: exam.part1.map((_, index) => ({
           key: `p1-${index}`,
           label: `${index + 1}`,
-          done: activeSheet.part1[index] !== null,
+          done: isChoice(activeSheet.part1[index]),
         })),
       });
     }
@@ -370,8 +414,23 @@ export function TakeExam({ slug }: { slug: string }) {
     const progressPercent =
       allNodes.length > 0 ? Math.round((completedCount / allNodes.length) * 100) : 0;
 
+    const submittedStudentIds = new Set(
+      room.state.attempts.filter((item) => item.examId === exam.id).map((item) => item.studentId),
+    );
+
+    function pickStudent(nextId: string) {
+      if (!nextId || submittedStudentIds.has(nextId)) {
+        setStudentId("");
+        setNameLocked(false);
+        return;
+      }
+      setStudentId(nextId);
+      setNameLocked(true);
+      setNameError(false);
+    }
+
     function executeSubmit() {
-      if (!student || !activeSheet) return;
+      if (!student || !activeSheet || submittedStudentIds.has(student.id)) return;
       const previous = room.state.attempts.find(
         (item) => item.examId === exam.id && item.studentId === student.id,
       );
@@ -387,9 +446,7 @@ export function TakeExam({ slug }: { slug: string }) {
           };
         });
 
-      const trimmedPart3 = activeSheet.part3
-        .slice(0, MAX_PART3_QUESTIONS)
-        .map((v) => normalizePart3Value(v));
+      const trimmedPart3 = activeSheet.part3.map((v) => normalizePart3Value(v));
 
       const attemptPayload = {
         id: previous?.id ?? `${exam.id}:${student.id}`,
@@ -452,9 +509,7 @@ export function TakeExam({ slug }: { slug: string }) {
     if (done && student) {
       const normalizedSheet: SheetAnswers = {
         ...activeSheet,
-        part3: activeSheet.part3
-          .slice(0, MAX_PART3_QUESTIONS)
-          .map((v) => normalizePart3Value(v)),
+        part3: activeSheet.part3.map((v) => normalizePart3Value(v)),
       };
       const grade = hasObjective ? gradeSheet(normalizedSheet, paperOf(exam)) : null;
       return (
@@ -478,12 +533,18 @@ export function TakeExam({ slug }: { slug: string }) {
                     <span className="font-heading text-4xl font-extrabold text-[#0F172A] tabular-nums">
                       {formatScore(grade.total)}
                     </span>
-                    <span className="text-sm font-semibold text-[#64748B]">/ 10,00</span>
+                    <span className="text-sm font-semibold text-[#64748B]">
+                      / {formatScore(grade.maxTotal ?? 10)}
+                    </span>
                   </div>
                   <p className="mt-2 text-xs font-medium text-[#475569]">
-                    {hasPart1 ? `Phần I: ${formatScore(grade.part1)} · ` : ""}
-                    {hasPart2 ? `Phần II: ${formatScore(grade.part2)} · ` : ""}
-                    {hasPart3 ? `Phần III: ${formatScore(grade.part3)}` : ""}
+                    {[
+                      hasPart1 ? `Phần I: ${formatScore(grade.part1)}/${formatScore(grade.part1Max ?? 0)}` : "",
+                      hasPart2 ? `Phần II: ${formatScore(grade.part2)}/${formatScore(grade.part2Max ?? 0)}` : "",
+                      hasPart3 ? `Phần III: ${formatScore(grade.part3)}/${formatScore(grade.part3Max ?? 0)}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
                 </div>
               ) : null}
@@ -518,9 +579,15 @@ export function TakeExam({ slug }: { slug: string }) {
     }
 
     return (
-      <main className="min-h-screen bg-[#F8FAFC] pb-28 text-[#0F172A] lg:pb-12">
-        <header className="border-b border-[#E2E8F0] bg-white">
-          <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3.5 py-3 sm:px-5">
+      <main
+        className={
+          withFile
+            ? "min-h-screen bg-[#F8FAFC] pb-28 text-[#0F172A] lg:flex lg:h-dvh lg:flex-col lg:overflow-hidden lg:pb-0"
+            : "min-h-screen bg-[#F8FAFC] pb-28 text-[#0F172A] lg:pb-12"
+        }
+      >
+        <header className="shrink-0 border-b border-[#E2E8F0] bg-white">
+          <div className={`mx-auto flex items-center justify-between gap-2 px-3.5 py-3 sm:px-5 ${withFile ? "max-w-none" : "max-w-5xl"}`}>
             <div className="flex items-center gap-2.5">
               <NextClassLogo size="sm" />
               <span className="h-4 w-px bg-[#E2E8F0]" />
@@ -538,7 +605,95 @@ export function TakeExam({ slug }: { slug: string }) {
           </div>
         </header>
 
-        <div className="mx-auto max-w-5xl px-3.5 pt-4 sm:px-5 sm:pt-5">
+        <div className={withFile ? "lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-12" : ""}>
+          {withFile && exam.examFileUrl ? (
+            <div className="lg:col-span-7 lg:h-full lg:overflow-hidden lg:border-r lg:border-[#E2E8F0]">
+              <ExamFileViewer
+                url={exam.examFileUrl}
+                name={exam.examFileName}
+                type={exam.examFileType === "pdf" ? "pdf" : "image"}
+              />
+            </div>
+          ) : null}
+          <div className={withFile ? "flex flex-col lg:col-span-5 lg:h-full lg:min-h-0" : "mx-auto max-w-5xl px-3.5 pt-4 sm:px-5 sm:pt-5"}>
+          {withFile ? (
+            <div className="hidden shrink-0 border-b border-[#E2E8F0] bg-white px-3.5 py-3 lg:block">
+              <div className="flex items-start justify-between gap-3">
+                <h1 className="min-w-0 font-heading text-sm font-extrabold leading-snug text-[#0F172A]">
+                  {exam.title}
+                </h1>
+                {remainingMs !== null && remainingMs > 0 ? (
+                  <span className="shrink-0 font-heading text-sm font-extrabold text-[#B45309] tabular-nums">
+                    {formatCountdown(remainingMs)}
+                  </span>
+                ) : null}
+              </div>
+              <div ref={desktopStudentRef} className="mt-2.5">
+                {student && nameLocked ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex min-w-0 items-center gap-2 text-sm font-bold text-[#0F172A]">
+                      <UserCheck className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                      <span className="truncate">{student.name}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setNameLocked(false)}
+                      className="shrink-0 text-xs font-semibold text-[#2563EB]"
+                    >
+                      Đổi tên
+                    </button>
+                  </div>
+                ) : (
+                  <select
+                    value={student?.id ?? ""}
+                    onChange={(event) => pickStudent(event.target.value)}
+                    className={`h-10 w-full rounded-xl border bg-white px-3 text-sm font-semibold text-[#0F172A] outline-none focus:border-[#2563EB] ${
+                      nameError ? "border-[#DC2626]" : "border-[#CBD5E1]"
+                    }`}
+                  >
+                    <NameOptions students={students} taken={submittedStudentIds} />
+                  </select>
+                )}
+                {nameError ? (
+                  <p className="mt-1.5 flex items-center gap-1 text-xs font-semibold text-[#DC2626]">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>Chọn tên trước khi nộp bài.</span>
+                  </p>
+                ) : null}
+              </div>
+              <div className="mt-2.5 flex items-center gap-2">
+                <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[#F1F5F9]">
+                  <div
+                    className="h-full rounded-full bg-[#2563EB] transition-all duration-300"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+                <span className="shrink-0 text-xs font-bold text-[#2563EB] tabular-nums">
+                  {completedCount}/{allNodes.length}
+                </span>
+              </div>
+              {allNodes.length > 1 ? (
+                <div className="mt-2 flex gap-1 overflow-x-auto pb-0.5">
+                  {progressGroups.map((group, gIdx) =>
+                    group.nodes.map((node) => (
+                      <button
+                        key={node.key}
+                        type="button"
+                        onClick={() => jumpToQuestion(node.key)}
+                        className={`h-7 shrink-0 cursor-pointer rounded-md border px-2 text-[11px] font-bold tabular-nums ${
+                          node.done
+                            ? "border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]"
+                            : "border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]"
+                        }`}
+                      >
+                        {progressGroups.length > 1 ? `${romanNumerals[gIdx]}.${node.label}` : node.label}
+                      </button>
+                    )),
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           {/* THẺ CHỌN TÊN + ĐIỀU HƯỚNG NHANH CHO ĐIỆN THOẠI (< 1024px) */}
           <div className="mb-4 space-y-3 lg:hidden">
             <div
@@ -568,21 +723,10 @@ export function TakeExam({ slug }: { slug: string }) {
               ) : (
                 <select
                   value={student?.id ?? ""}
-                  onChange={(event) => {
-                    setStudentId(event.target.value);
-                    if (event.target.value) {
-                      setNameLocked(true);
-                      setNameError(false);
-                    }
-                  }}
+                  onChange={(event) => pickStudent(event.target.value)}
                   className="mt-2 h-12 w-full rounded-xl border border-[#CBD5E1] bg-white px-3 text-base font-semibold text-[#0F172A] outline-none focus:border-[#2563EB]"
                 >
-                  <option value="">Chọn tên của em...</option>
-                  {students.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
+                  <NameOptions students={students} taken={submittedStudentIds} />
                 </select>
               )}
 
@@ -626,77 +770,136 @@ export function TakeExam({ slug }: { slug: string }) {
             ) : null}
           </div>
 
-          {/* LƯỚI 2 CỘT THẲNG HÀNG ĐỈNH TRÊN MÁY TÍNH */}
-          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_316px] lg:gap-6">
-            {/* CỘT TRÁI */}
+          {/* Có file đề: phiếu một cột. Không file: câu hỏi bên trái, bảng câu bên phải. */}
+          <div
+            className={
+              withFile
+                ? "space-y-4 px-3.5 py-3 sm:px-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
+                : "grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_316px] lg:gap-6"
+            }
+          >
             <div className="space-y-4">
+              {withFile ? null : (
               <div className="rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3.5 sm:px-5 sm:py-4">
                 <h1 className="font-heading text-lg font-extrabold leading-snug text-[#0F172A] sm:text-xl">
                   {exam.title}
                 </h1>
               </div>
+              )}
 
-              {/* PHẦN TRẮC NGHIỆM */}
-              {hasPart1 ? (
+{/* PHẦN TRẮC NGHIỆM */}
+{hasPart1 ? (
                 <Section title={getSectionHeading("Trắc nghiệm")}>
-                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                    {exam.part1.map((_, index) => {
-                      const picked = activeSheet.part1[index];
-                      return (
-                        <div
-                          id={`p1-${index}`}
-                          key={`p1-${index}`}
-                          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition ${
-                            picked
-                              ? "border-[#BFDBFE] bg-[#EFF6FF]/35"
-                              : "border-[#E2E8F0] bg-[#F8FAFC]/50"
-                          }`}
-                        >
-                          <span
-                            className={`w-12 shrink-0 text-xs font-bold tabular-nums ${
-                              picked ? "text-[#2563EB]" : "text-[#475569]"
-                            }`}
+                  <div
+                    className={
+                      withFile
+                        ? "grid grid-cols-1 gap-3"
+                        : exam.part1.length <= 10
+                          ? "grid max-w-md grid-cols-1 gap-3"
+                          : "grid grid-cols-1 gap-3 sm:grid-cols-2"
+                    }
+                  >
+                    {Array.from(
+                      { length: Math.ceil(exam.part1.length / 10) },
+                      (_, groupIndex) => {
+                        const start = groupIndex * 10;
+                        const items = exam.part1.slice(start, start + 10);
+                        const gridCols = `44px repeat(${choices.length}, minmax(0, 1fr))`;
+
+                        return (
+                          <div
+                            key={`p1-group-${groupIndex}`}
+                            className="overflow-hidden rounded-xl border border-[#CBD5E1] bg-white"
                           >
-                            Câu {index + 1}
-                          </span>
-                          <div className="grid flex-1 grid-cols-4 gap-1.5">
-                            {choices.map((choice) => {
-                              const on = picked === choice;
-                              return (
-                                <button
+                            <div
+                              className="grid items-center border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2"
+                              style={{ gridTemplateColumns: gridCols }}
+                            >
+                              <span className="text-center text-[11px] font-bold text-[#64748B]">
+                                Câu
+                              </span>
+                              {choices.map((choice) => (
+                                <span
                                   key={choice}
-                                  type="button"
-                                  aria-pressed={on}
-                                  onClick={() =>
-                                    setSheet({
-                                      ...activeSheet,
-                                      part1: activeSheet.part1.map((item, itemIndex) =>
-                                        itemIndex === index ? (on ? null : choice) : item,
-                                      ),
-                                    })
-                                  }
-                                  className={`h-9 rounded-lg border text-xs font-bold transition active:scale-[0.97] ${
-                                    on
-                                      ? "border-[#2563EB] bg-[#2563EB] text-white"
-                                      : "border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#93C5FD]"
-                                  }`}
+                                  className="text-center text-xs font-extrabold text-[#0F172A]"
                                 >
                                   {choice}
-                                </button>
-                              );
-                            })}
+                                </span>
+                              ))}
+                            </div>
+
+                            <div className="divide-y divide-[#F1F5F9]">
+                              {items.map((_, offset) => {
+                                const index = start + offset;
+                                const picked = activeSheet.part1[index];
+
+                                return (
+                                  <div
+                                    id={`p1-${index}`}
+                                    key={`p1-${index}`}
+                                    className={`grid items-center px-3 py-1.5 transition ${
+                                      picked
+                                        ? "bg-[#EFF6FF]/35"
+                                        : "bg-white hover:bg-[#F8FAFC]/70"
+                                    }`}
+                                    style={{ gridTemplateColumns: gridCols }}
+                                  >
+                                    <span
+                                      className={`text-center text-sm font-bold tabular-nums ${
+                                        picked ? "text-[#2563EB]" : "text-[#0F172A]"
+                                      }`}
+                                    >
+                                      {index + 1}
+                                    </span>
+
+                                    {choices.map((choice) => {
+                                      const on = picked === choice;
+                                      return (
+                                        <div key={choice} className="flex justify-center">
+                                          <button
+                                            type="button"
+                                            aria-label={`Câu ${index + 1} đáp án ${choice}`}
+                                            aria-pressed={on}
+                                            onClick={() =>
+                                              setSheet((current) => {
+                                                const aligned = alignSheet(exam, current);
+                                                return {
+                                                  ...aligned,
+                                                  part1: aligned.part1.map((item, itemIndex) =>
+                                                    itemIndex === index
+                                                      ? item === choice
+                                                        ? null
+                                                        : choice
+                                                      : item,
+                                                  ),
+                                                };
+                                              })
+                                            }
+                                            className={`block h-8 w-8 cursor-pointer rounded-full border-[1.5px] transition active:scale-95 ${
+                                              on
+                                                ? "border-[#2563EB] bg-[#2563EB]"
+                                                : "border-[#94A3B8] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF]"
+                                            }`}
+                                          />
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      },
+                    )}
                   </div>
                 </Section>
               ) : null}
 
-              {/* PHẦN ĐÚNG / SAI */}
-              {hasPart2 ? (
+{/* PHẦN ĐÚNG / SAI */}
+{hasPart2 ? (
                 <Section title={getSectionHeading("Đúng / Sai")}>
-                  <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {exam.part2.map((_, index) => {
                       const row = activeSheet.part2[index] ?? [null, null, null, null];
                       const doneSub = row.filter((v) => v === true || v === false).length;
@@ -704,60 +907,73 @@ export function TakeExam({ slug }: { slug: string }) {
                         <div
                           id={`p2-${index}`}
                           key={`p2-${index}`}
-                          className={`rounded-xl border p-3 transition ${
+                          className={`overflow-hidden rounded-xl border transition ${
                             doneSub === 4
-                              ? "border-[#BFDBFE] bg-[#EFF6FF]/30"
-                              : "border-[#E2E8F0] bg-[#F8FAFC]/50"
+                              ? "border-[#BFDBFE] bg-[#EFF6FF]/25"
+                              : "border-[#CBD5E1] bg-white"
                           }`}
                         >
-                          <span className="text-xs font-extrabold text-[#0F172A]">
-                            Câu {index + 1}
-                          </span>
+                          <div className="grid grid-cols-[44px_1fr_1fr] items-center border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
+                            <span className="text-xs font-extrabold text-[#0F172A] whitespace-nowrap">
+                              Câu {index + 1}
+                            </span>
+                            <span className="text-center text-xs font-bold text-[#334155]">
+                              Đúng
+                            </span>
+                            <span className="text-center text-xs font-bold text-[#334155]">
+                              Sai
+                            </span>
+                          </div>
 
-                          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div className="divide-y divide-[#F1F5F9]">
                             {["a", "b", "c", "d"].map((letter, statement) => {
                               const value = row[statement];
                               const setStatement = (nextVal: boolean) => {
-                                const part2 = activeSheet.part2.map((r) => [...r]);
-                                const targetRow = [...(part2[index] ?? [null, null, null, null])];
-                                targetRow[statement] = value === nextVal ? null : nextVal;
-                                part2[index] = targetRow;
-                                setSheet({ ...activeSheet, part2 });
+                                setSheet((current) => {
+                                  const aligned = alignSheet(exam, current);
+                                  const part2 = aligned.part2.map((r) => [...r]);
+                                  const targetRow = [...(part2[index] ?? [null, null, null, null])];
+                                  targetRow[statement] = targetRow[statement] === nextVal ? null : nextVal;
+                                  part2[index] = targetRow;
+                                  return { ...aligned, part2 };
+                                });
                               };
 
                               return (
                                 <div
                                   key={letter}
-                                  className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5"
+                                  className="grid grid-cols-[44px_1fr_1fr] items-center px-3 py-2"
                                 >
-                                  <span className="text-xs font-bold text-[#334155]">
+                                  <span className="text-sm font-bold text-[#0F172A]">
                                     {letter})
                                   </span>
-                                  <div className="flex items-center gap-1.5">
+
+                                  <div className="flex justify-center">
                                     <button
                                       type="button"
+                                      aria-label={`Câu ${index + 1}${letter} Đúng`}
                                       aria-pressed={value === true}
                                       onClick={() => setStatement(true)}
-                                      className={`h-8 rounded-lg border px-3 text-xs font-bold transition ${
+                                      className={`block h-8 w-8 cursor-pointer rounded-full border-[1.5px] transition ${
                                         value === true
-                                          ? "border-[#2563EB] bg-[#2563EB] text-white"
-                                          : "border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:border-[#93C5FD]"
+                                          ? "border-[#2563EB] bg-[#2563EB]"
+                                          : "border-[#94A3B8] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF]"
                                       }`}
-                                    >
-                                      Đúng
-                                    </button>
+                                    />
+                                  </div>
+
+                                  <div className="flex justify-center">
                                     <button
                                       type="button"
+                                      aria-label={`Câu ${index + 1}${letter} Sai`}
                                       aria-pressed={value === false}
                                       onClick={() => setStatement(false)}
-                                      className={`h-8 rounded-lg border px-3 text-xs font-bold transition ${
+                                      className={`block h-8 w-8 cursor-pointer rounded-full border-[1.5px] transition ${
                                         value === false
-                                          ? "border-[#0F172A] bg-[#0F172A] text-white"
-                                          : "border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:border-[#94A3B8]"
+                                          ? "border-[#2563EB] bg-[#2563EB]"
+                                          : "border-[#94A3B8] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF]"
                                       }`}
-                                    >
-                                      Sai
-                                    </button>
+                                    />
                                   </div>
                                 </div>
                               );
@@ -773,7 +989,7 @@ export function TakeExam({ slug }: { slug: string }) {
               {/* PHẦN TRẢ LỜI NGẮN: 4 Ô VUÔNG LIỀN NHAU, Ô ĐẦU TIÊN NHẬP ĐƯỢC DẤU ÂM */}
               {hasPart3 ? (
                 <Section title={getSectionHeading("Trả lời ngắn")}>
-                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                 <div className={withFile ? "grid grid-cols-2 gap-2.5" : "grid grid-cols-2 gap-2.5 sm:grid-cols-4"}>
                     {part3Items.map((_, index) => (
                       <ShortAnswerCard
                         key={`p3-${index}`}
@@ -781,11 +997,14 @@ export function TakeExam({ slug }: { slug: string }) {
                         questionNumber={index + 1}
                         value={activeSheet.part3[index] ?? ""}
                         onChange={(nextValue) =>
-                          setSheet({
-                            ...activeSheet,
-                            part3: activeSheet.part3.map((item, itemIndex) =>
-                              itemIndex === index ? nextValue : item,
-                            ),
+                          setSheet((current) => {
+                            const aligned = alignSheet(exam, current);
+                            return {
+                              ...aligned,
+                              part3: aligned.part3.map((item, itemIndex) =>
+                                itemIndex === index ? nextValue : item,
+                              ),
+                            };
                           })
                         }
                       />
@@ -894,7 +1113,7 @@ export function TakeExam({ slug }: { slug: string }) {
               ) : null}
             </div>
 
-            {/* CỘT PHẢI: TÊN HỌC SINH + PHIẾU TRẢ LỜI */}
+            {withFile ? null : (
             <aside className="hidden space-y-4 lg:sticky lg:top-6 lg:block">
               <div
                 ref={desktopStudentRef}
@@ -923,21 +1142,10 @@ export function TakeExam({ slug }: { slug: string }) {
                 ) : (
                   <select
                     value={student?.id ?? ""}
-                    onChange={(event) => {
-                      setStudentId(event.target.value);
-                      if (event.target.value) {
-                        setNameLocked(true);
-                        setNameError(false);
-                      }
-                    }}
+                    onChange={(event) => pickStudent(event.target.value)}
                     className="mt-2 h-11 w-full rounded-xl border border-[#CBD5E1] bg-white px-3 text-sm font-semibold text-[#0F172A] outline-none focus:border-[#2563EB]"
                   >
-                    <option value="">Chọn tên của em...</option>
-                    {students.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
-                      </option>
-                    ))}
+                    <NameOptions students={students} taken={submittedStudentIds} />
                   </select>
                 )}
 
@@ -1012,7 +1220,23 @@ export function TakeExam({ slug }: { slug: string }) {
                 </button>
               </div>
             </aside>
+            )}
           </div>
+          {withFile ? (
+            <div className="hidden shrink-0 items-center gap-3 border-t border-[#E2E8F0] bg-white px-3.5 py-2.5 lg:flex">
+              <p className="min-w-0 flex-1 truncate text-xs font-semibold text-[#64748B]">
+                Đã làm {completedCount}/{allNodes.length} câu
+              </p>
+              <button
+                type="button"
+                onClick={trySubmit}
+                className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#2563EB] px-4 text-sm font-bold text-white transition hover:bg-[#1D4ED8]"
+              >
+                <Send className="h-4 w-4" />
+                <span>Nộp bài</span>
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {/* Thanh nộp bài cố định đáy trên điện thoại */}
@@ -1035,6 +1259,7 @@ export function TakeExam({ slug }: { slug: string }) {
               <span>Nộp bài</span>
             </button>
           </div>
+        </div>
         </div>
 
         {previewImage ? (
@@ -1115,8 +1340,17 @@ export function TakeExam({ slug }: { slug: string }) {
       );
     }
 
+    const submittedStudentIds = new Set([
+      ...room.state.attempts
+        .filter((item) => item.examId === legacyEssayExam.id)
+        .map((item) => item.studentId),
+      ...loadSubmissions()
+        .filter((item) => item.examId === legacyEssayExam.id)
+        .map((item) => item.studentId),
+    ]);
+
     function submitLegacyEssay() {
-      if (!student || !legacyEssayExam) return;
+      if (!student || !legacyEssayExam || submittedStudentIds.has(student.id)) return;
       const existingAll = loadSubmissions().filter(
         (item) => !(item.examId === legacyEssayExam.id && item.studentId === student.id),
       );
@@ -1157,15 +1391,17 @@ export function TakeExam({ slug }: { slug: string }) {
             Tên học sinh
             <select
               value={student?.id ?? ""}
-              onChange={(event) => setStudentId(event.target.value)}
+              onChange={(event) => {
+                const nextId = event.target.value;
+                if (!nextId || submittedStudentIds.has(nextId)) {
+                  setStudentId("");
+                  return;
+                }
+                setStudentId(nextId);
+              }}
               className="mt-1.5 h-12 w-full rounded-xl border border-[#CBD5E1] bg-white px-3 text-base font-semibold"
             >
-              <option value="">Chọn tên của em...</option>
-              {students.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
+              <NameOptions students={students} taken={submittedStudentIds} />
             </select>
           </label>
 
@@ -1455,10 +1691,52 @@ function ConfirmSubmitModal({
   );
 }
 
+function NameOptions({
+  students,
+  taken,
+}: {
+  students: { id: string; name: string }[];
+  taken: Set<string>;
+}) {
+  return (
+    <>
+      <option value="">Chọn tên của em...</option>
+      {students.map((item) => {
+        const used = taken.has(item.id);
+        return (
+          <option key={item.id} value={item.id} disabled={used}>
+            {used ? `${item.name} — Đã nộp` : item.name}
+          </option>
+        );
+      })}
+    </>
+  );
+}
+
+function isChoice(value: unknown): value is Choice {
+  return value === "A" || value === "B" || value === "C" || value === "D";
+}
+
 function blank(exam: StoredExam): SheetAnswers {
   return {
     part1: exam.part1.map(() => null),
     part2: exam.part2.map(() => [null, null, null, null]),
-    part3: exam.part3.slice(0, MAX_PART3_QUESTIONS).map(() => ""),
+    part3: exam.part3.map(() => ""),
+  };
+}
+
+function alignSheet(exam: StoredExam, raw: SheetAnswers | null): SheetAnswers {
+  const base = blank(exam);
+  if (!raw) return base;
+  return {
+    part1: base.part1.map((_, index) => (isChoice(raw.part1?.[index]) ? raw.part1[index] : null)),
+    part2: base.part2.map((_, index) => {
+      const row = raw.part2?.[index];
+      return [0, 1, 2, 3].map((statement) => {
+        const value = Array.isArray(row) ? row[statement] : null;
+        return value === true || value === false ? value : null;
+      });
+    }),
+    part3: base.part3.map((_, index) => (typeof raw.part3?.[index] === "string" ? raw.part3[index] : "")),
   };
 }

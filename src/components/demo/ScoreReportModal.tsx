@@ -99,6 +99,39 @@ const SLIP_THEMES = [
 
 type SlipTheme = (typeof SLIP_THEMES)[number];
 
+interface ExtendedQuestion {
+  id: string;
+  title: string;
+  maxScore: number;
+  assigned?: boolean;
+  isAssigned?: boolean;
+  enabled?: boolean;
+  correctCount?: number;
+  assignedCount?: number;
+  totalQuestions?: number;
+}
+
+interface ExtendedQuestionGrade {
+  questionId: string;
+  score: number;
+  maxScore?: number;
+  assigned?: boolean;
+  isAssigned?: boolean;
+  graded?: boolean;
+  correctCount?: number;
+  assignedCount?: number;
+  totalQuestions?: number;
+}
+
+type ExtendedExam = Exam & {
+  date?: string;
+  assignedQuestionIds?: string[];
+};
+
+type ExtendedSubmission = ExamSubmission & {
+  assignedQuestionIds?: string[];
+};
+
 const LEGACY_DEFAULT_COMMENTS = new Set([
   DEFAULT_COMMENT.trim(),
   "Bài làm chắc chắn, trình bày sạch đẹp.",
@@ -115,7 +148,8 @@ export interface ScoreReportModalProps {
   classNameLabel: string;
   shortClassName?: string;
   teacherName?: string;
-  exam: Exam & { date?: string };
+  exam: Exam & { date?: string; examFileUrl?: string };
+  missed?: string[];
   studentName: string;
   submission: ExamSubmission;
   rank: number | null;
@@ -133,6 +167,7 @@ export function ScoreReportModal({
   shortClassName,
   teacherName,
   exam,
+  missed = [],
   studentName,
   submission,
   rank,
@@ -153,6 +188,8 @@ export function ScoreReportModal({
   const [comment, setComment] = useState<string>(() =>
     sanitizeComment(submission.teacherComment),
   );
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState("");
 
   const lastSavedRef = useRef<string>(sanitizeComment(submission.teacherComment));
 
@@ -180,6 +217,45 @@ export function ScoreReportModal({
     }
   }, [comment, onSaveComment]);
 
+  async function writeComment(rewrite: boolean) {
+    setAiBusy(true);
+    setAiError("");
+    try {
+      const response = await fetch("/api/ai/generate-comment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studentName,
+          className: classNameLabel,
+          examTitle: exam.title,
+          totalScore: submission.totalScore,
+          rank,
+          totalRanked,
+          rewrite,
+          examFileUrl: exam.examFileUrl,
+          missed,
+          essayComment: comment,
+          parts: submission.questionGrades.map((grade) => ({
+            title: exam.questions.find((item) => item.id === grade.questionId)?.title ?? "Phần",
+            score: grade.score,
+            maxScore: grade.maxScore,
+            note: grade.stepFeedback,
+          })),
+        }),
+      });
+      const data = (await response.json()) as { comment?: string; error?: string };
+      if (!response.ok || !data.comment) {
+        setAiError(data.error || "Chưa viết được nhận xét.");
+        return;
+      }
+      setComment(data.comment);
+    } catch {
+      setAiError("Chưa viết được nhận xét.");
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -196,36 +272,94 @@ export function ScoreReportModal({
     [themeId],
   );
 
+  // Chỉ lấy các câu/mục thuộc danh sách được giao bài và gộp gọn các câu cùng phần thành 1 dòng
   const detailItems = useMemo(() => {
-    const questions = exam.questions ?? [];
-    const grades = submission.questionGrades ?? [];
-    return questions.map((q, idx) => {
-      const matched = grades.find((g) => g.questionId === q.id);
-      return {
-        id: q.id,
-        label: normalizeSectionLabel(q.title, idx),
-        score: matched?.score ?? 0,
-        maxScore: q.maxScore,
-      };
+    const extExam = exam as ExtendedExam;
+    const extSub = submission as ExtendedSubmission;
+    const allQuestions = (extExam.questions ?? []) as ExtendedQuestion[];
+    const grades = (extSub.questionGrades ?? []) as ExtendedQuestionGrade[];
+
+    const explicitAssignedIds =
+      extSub.assignedQuestionIds && extSub.assignedQuestionIds.length > 0
+        ? new Set(extSub.assignedQuestionIds)
+        : extExam.assignedQuestionIds && extExam.assignedQuestionIds.length > 0
+          ? new Set(extExam.assignedQuestionIds)
+          : null;
+
+    const validGrades = grades.filter(
+      (g) => g.assigned !== false && g.isAssigned !== false && g.graded !== false,
+    );
+    const gradedMap = new Map(validGrades.map((g) => [g.questionId, g]));
+
+    const assignedQuestions = allQuestions.filter((q) => {
+      if (q.assigned === false || q.isAssigned === false || q.enabled === false) {
+        return false;
+      }
+      if (explicitAssignedIds) {
+        return explicitAssignedIds.has(q.id);
+      }
+      if (gradedMap.size > 0) {
+        return gradedMap.has(q.id);
+      }
+      return Number(q.maxScore) > 0;
     });
-  }, [exam.questions, submission.questionGrades]);
 
-  const rawMaxTotal = useMemo(
-    () => detailItems.reduce((sum, item) => sum + (Number(item.maxScore) || 0), 0),
-    [detailItems],
-  );
+    const grouped = new Map<
+      string,
+      { id: string; label: string; numerator: number; denominator: number; earnedScore: number }
+    >();
 
-  const rawScoreTotal = useMemo(() => {
+    assignedQuestions.forEach((q, idx) => {
+      const matched = gradedMap.get(q.id);
+      const label = normalizeSectionLabel(q.title, idx);
+      const earnedScore = Number(matched?.score) || 0;
+
+      const numerator =
+        typeof matched?.correctCount === "number"
+          ? matched.correctCount
+          : typeof q.correctCount === "number"
+            ? q.correctCount
+            : earnedScore;
+
+      const denominator =
+        typeof matched?.assignedCount === "number"
+          ? matched.assignedCount
+          : typeof matched?.totalQuestions === "number"
+            ? matched.totalQuestions
+            : typeof q.assignedCount === "number"
+              ? q.assignedCount
+              : typeof q.totalQuestions === "number"
+                ? q.totalQuestions
+                : Number(matched?.maxScore ?? q.maxScore) || 0;
+
+      if (denominator <= 0) return;
+
+      const existing = grouped.get(label);
+      if (existing) {
+        existing.numerator = Math.round((existing.numerator + numerator) * 100) / 100;
+        existing.denominator = Math.round((existing.denominator + denominator) * 100) / 100;
+        existing.earnedScore = Math.round((existing.earnedScore + earnedScore) * 100) / 100;
+      } else {
+        grouped.set(label, {
+          id: q.id,
+          label,
+          numerator,
+          denominator,
+          earnedScore,
+        });
+      }
+    });
+
+    return Array.from(grouped.values());
+  }, [exam, submission]);
+
+  const earnedTotalScore = useMemo(() => {
     if (detailItems.length > 0) {
-      return detailItems.reduce((sum, item) => sum + (Number(item.score) || 0), 0);
+      const sum = detailItems.reduce((acc, item) => acc + (Number(item.earnedScore) || 0), 0);
+      return Math.max(0, Math.round(sum * 100) / 100);
     }
-    return Number(submission.totalScore) || 0;
+    return Math.max(0, Math.round((Number(submission.totalScore) || 0) * 100) / 100);
   }, [detailItems, submission.totalScore]);
-
-  const scoreOn10 = useMemo(() => {
-    if (rawMaxTotal <= 0) return Math.min(10, Math.max(0, rawScoreTotal));
-    return Math.round((rawScoreTotal / rawMaxTotal) * 10 * 100) / 100;
-  }, [rawScoreTotal, rawMaxTotal]);
 
   const displayTeacher = useMemo(
     () => resolveTeacherShortLabel(teacherName || classNameLabel),
@@ -349,7 +483,7 @@ export function ScoreReportModal({
                           <Line
                             key={item.id}
                             label={item.label}
-                            value={`${formatScore(item.score)}/${formatScore(item.maxScore)}`}
+                            value={`${formatScore(item.numerator)}/${formatScore(item.denominator)}`}
                             isLast={idx === detailItems.length - 1}
                           />
                         ))}
@@ -358,7 +492,7 @@ export function ScoreReportModal({
                   </>
                 ) : null}
 
-                {/* Khối Điểm tổng kết */}
+                {/* Khối Điểm tổng kết — chỉ hiển thị điểm làm được, số nguyên không kèm ,00 */}
                 <div
                   className="mx-4 mt-2.5 rounded-2xl px-4 py-2.5 text-center text-white"
                   style={{ background: theme.totalGrad }}
@@ -370,11 +504,10 @@ export function ScoreReportModal({
                     Điểm tổng kết
                   </p>
                   <p
-                    className="font-heading mt-0.5 text-[26px] font-extrabold leading-none tracking-tight tabular-nums"
+                    className="font-heading mt-0.5 text-[28px] font-extrabold leading-none tracking-tight tabular-nums"
                     style={{ textShadow: "0 1px 2px rgba(15, 23, 42, 0.25)" }}
                   >
-                    {formatScoreTwoDecimals(scoreOn10)}{" "}
-                    <span className="text-[18px] font-bold text-white/90">/ 10,00</span>
+                    {formatScore(earnedTotalScore)}
                   </p>
                 </div>
 
@@ -507,9 +640,28 @@ export function ScoreReportModal({
             </div>
           </div>
 
-          {/* Nhận xét của giáo viên */}
-          <label className="mt-4 block text-xs font-medium text-[#475569]">
-            Nhận xét của giáo viên
+          <div className="mt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#475569]">Nhận xét của giáo viên</span>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  disabled={aiBusy}
+                  onClick={() => void writeComment(false)}
+                  className="h-8 cursor-pointer rounded-lg bg-[#2563EB] px-2.5 text-xs font-semibold text-white disabled:opacity-60"
+                >
+                  {aiBusy ? "Đang viết..." : "AI viết nhận xét"}
+                </button>
+                <button
+                  type="button"
+                  disabled={aiBusy || !comment.trim()}
+                  onClick={() => void writeComment(true)}
+                  className="h-8 cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold text-[#334155] disabled:opacity-60"
+                >
+                  Viết lại
+                </button>
+              </div>
+            </div>
             <textarea
               rows={3}
               value={comment}
@@ -517,7 +669,8 @@ export function ScoreReportModal({
               onBlur={flushComment}
               className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#2563EB]"
             />
-          </label>
+            {aiError ? <p className="mt-1 text-xs font-semibold text-[#B91C1C]">{aiError}</p> : null}
+          </div>
 
           {/* Tùy chọn hiển thị */}
           <label className="mt-3 flex cursor-pointer items-center justify-between rounded-xl border border-[#E2E8F0] px-3 py-2.5 text-xs font-semibold text-[#334155]">
@@ -736,12 +889,6 @@ function formatScore(value: number): string {
   if (!Number.isFinite(rounded) || Object.is(rounded, -0) || rounded === 0) return "0";
   if (Number.isInteger(rounded)) return String(rounded);
   return rounded.toFixed(2).replace(/\.?0+$/, "").replace(".", ",");
-}
-
-function formatScoreTwoDecimals(value: number): string {
-  const rounded = Math.round(value * 100) / 100;
-  if (!Number.isFinite(rounded) || rounded <= 0) return "0,00";
-  return rounded.toFixed(2).replace(".", ",");
 }
 
 function formatViDate(iso: string): string {

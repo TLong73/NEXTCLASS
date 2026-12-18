@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   brand_color TEXT DEFAULT '#2563EB',
   plan_tier TEXT CHECK (plan_tier IN ('trial', 'classroom_yearly', 'pro_yearly')) DEFAULT 'trial',
   max_students INT DEFAULT 80,
-  trial_ends_at TIMESTAMPTZ DEFAULT (now() + interval '7 days'),
+  trial_ends_at TIMESTAMPTZ DEFAULT (now() + interval '30 days'),
   subscription_ends_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT now()
 );
@@ -182,6 +182,118 @@ CREATE POLICY assignments_owner ON assignments
   FOR ALL TO authenticated
   USING (tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid())))
   WITH CHECK (tenant_id IN (SELECT id FROM tenants WHERE owner_id = (select auth.uid())));
+
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS name TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS phone TEXT;
+ALTER TABLE tenants DROP CONSTRAINT IF EXISTS tenants_plan_tier_check;
+ALTER TABLE tenants ADD CONSTRAINT tenants_plan_tier_check
+  CHECK (plan_tier IN ('trial', 'plus_yearly', 'pro_yearly', 'classroom_yearly', 'plus', 'pro'));
+ALTER TABLE tenants ALTER COLUMN trial_ends_at SET DEFAULT (now() + interval '30 days');
+CREATE INDEX IF NOT EXISTS tenants_owner_id_idx ON tenants (owner_id);
+
+CREATE TABLE IF NOT EXISTS attendance (
+  id TEXT PRIMARY KEY,
+  class_id TEXT NOT NULL,
+  student_id TEXT NOT NULL,
+  session_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  status TEXT CHECK (status IN ('present', 'absent')) NOT NULL,
+  owner_id UUID,
+  tenant_id UUID,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS exams (
+  id TEXT PRIMARY KEY,
+  tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE,
+  owner_id UUID,
+  class_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS exam_submissions (
+  id TEXT PRIMARY KEY,
+  tenant_id UUID,
+  owner_id UUID,
+  class_id TEXT,
+  exam_id TEXT,
+  student_id TEXT,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS tuition_invoices (
+  id TEXT PRIMARY KEY,
+  tenant_id UUID,
+  owner_id UUID,
+  class_id TEXT,
+  student_id TEXT,
+  billing_period TEXT,
+  sessions_count INT DEFAULT 0,
+  amount INT DEFAULT 0,
+  status TEXT,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+ALTER TABLE attendance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exams ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exam_submissions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tuition_invoices ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS attendance_owner ON attendance;
+CREATE POLICY attendance_owner ON attendance
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = owner_id)
+  WITH CHECK ((select auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS exams_owner ON exams;
+CREATE POLICY exams_owner ON exams
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = owner_id)
+  WITH CHECK ((select auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS exam_submissions_owner ON exam_submissions;
+CREATE POLICY exam_submissions_owner ON exam_submissions
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = owner_id)
+  WITH CHECK ((select auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS tuition_invoices_owner ON tuition_invoices;
+CREATE POLICY tuition_invoices_owner ON tuition_invoices
+  FOR ALL TO authenticated
+  USING ((select auth.uid()) = owner_id)
+  WITH CHECK ((select auth.uid()) = owner_id);
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON tenants, classes, students, attendance, exams, exam_submissions, tuition_invoices TO authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON attendance, exams, exam_submissions, tuition_invoices TO authenticated;
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('exam-files', 'exam-files', true, 10485760, ARRAY['application/pdf','image/jpeg','image/png','image/webp'])
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS exam_files_read ON storage.objects;
+CREATE POLICY exam_files_read ON storage.objects
+  FOR SELECT TO public
+  USING (bucket_id = 'exam-files');
+
+DROP POLICY IF EXISTS exam_files_write ON storage.objects;
+CREATE POLICY exam_files_write ON storage.objects
+  FOR INSERT TO authenticated
+  WITH CHECK (bucket_id = 'exam-files');
+
+DROP POLICY IF EXISTS exam_files_update ON storage.objects;
+CREATE POLICY exam_files_update ON storage.objects
+  FOR UPDATE TO authenticated
+  USING (bucket_id = 'exam-files');
+
+DROP POLICY IF EXISTS exam_files_delete ON storage.objects;
+CREATE POLICY exam_files_delete ON storage.objects
+  FOR DELETE TO authenticated
+  USING (bucket_id = 'exam-files');
 
 DROP POLICY IF EXISTS submissions_owner ON submissions;
 CREATE POLICY submissions_owner ON submissions

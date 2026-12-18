@@ -4,7 +4,7 @@ import { LoginForm } from "@/components/LoginForm";
 
 export const metadata: Metadata = {
   title: "Đăng nhập",
-  description: "Giáo viên đăng nhập hoặc đăng ký dùng thử 7 ngày trên lớp thật.",
+  description: "Giáo viên đăng nhập hoặc đăng ký dùng thử 30 ngày trên lớp thật.",
 };
 
 export default function LoginPage() {

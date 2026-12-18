@@ -3,7 +3,7 @@ import Link from "next/link";
 export function TrialSignupButton({
   prominent = false,
   fullWidth = false,
-  label = "Dùng thử 7 ngày miễn phí trên lớp thật",
+  label = "Dùng thử 30 ngày miễn phí trên lớp thật",
   variant = "solid",
 }: {
   prominent?: boolean;

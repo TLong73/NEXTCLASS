@@ -308,7 +308,7 @@ export function UpgradeCard() {
     <div className="rounded-xl border border-[#E2E8F0] bg-white p-5">
       <p className="font-heading text-lg font-bold">Phần chấm bài nằm trong gói Pro</p>
       <p className="mt-2 text-sm leading-6 text-[#475569]">
-        Gói Plus giữ điểm danh, lịch dạy và phiếu học phí. Gói Pro thêm phiếu đáp án 3 phần và phiếu báo kết quả gửi Zalo.
+        
       </p>
       <a
         href={SUPPORT_ZALO}
@@ -316,7 +316,7 @@ export function UpgradeCard() {
         rel="noreferrer"
         className="mt-4 inline-flex h-10 items-center rounded-lg bg-[#2563EB] px-3 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
       >
-        Nhận tư vấn &amp; Hợp đồng
+        Nhận tư vấn
       </a>
     </div>
   );

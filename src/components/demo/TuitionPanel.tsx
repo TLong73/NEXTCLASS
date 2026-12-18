@@ -34,19 +34,8 @@ import {
 } from "@/lib/classStore";
 import { currentTuitionMonth, quoteClassPeriod, type TodayStatus, type TuitionQuote } from "@/lib/billing";
 import { fileSlug, formatVnd, stripVietnamese, vietQrUrl } from "@/lib/format";
-
-const BANKS = [
-  { bin: "970422", name: "MB Bank" },
-  { bin: "970436", name: "Vietcombank" },
-  { bin: "970415", name: "VietinBank" },
-  { bin: "970418", name: "BIDV" },
-  { bin: "970405", name: "Agribank" },
-  { bin: "970407", name: "Techcombank" },
-  { bin: "970416", name: "ACB" },
-  { bin: "970423", name: "TPBank" },
-  { bin: "970432", name: "VPBank" },
-  { bin: "970403", name: "Sacombank" },
-] as const;
+import { BANKS, bankByBin } from "@/lib/banks";
+import { MenuSelect } from "@/components/ui/MenuSelect";
 
 const SLIP_THEMES = [
   {
@@ -590,13 +579,21 @@ function SettingsModal({
         <div className="mt-3 grid gap-2 sm:grid-cols-2">
           <label className="text-xs font-medium text-[#475569]">
             Ngân hàng
-            <select value={bankBin} onChange={(event) => setBankBin(event.target.value)} className="mt-1 h-10 w-full cursor-pointer rounded-xl border border-[#E2E8F0] bg-white px-2 text-sm">
-              {BANKS.map((bank) => (
-                <option key={bank.bin} value={bank.bin}>
-                  {bank.name}
-                </option>
-              ))}
-            </select>
+            <div className="mt-1">
+              <MenuSelect
+                ariaLabel="Ngân hàng VietQR"
+                searchable
+                searchPlaceholder="Tìm tên hoặc mã, ví dụ VCB, MB"
+                value={bankBin}
+                onChange={setBankBin}
+                options={BANKS.map((bank) => ({
+                  value: bank.bin,
+                  label: `${bank.code} · ${bank.name}`,
+                  hint: bank.bin,
+                  search: `${bank.code} ${bank.name} ${bank.bin}`,
+                }))}
+              />
+            </div>
           </label>
           <label className="text-xs font-medium text-[#475569]">
             Số tài khoản
@@ -778,7 +775,7 @@ function SlipDrawer({
     : rawQrUrl;
   const activeQrUrl = setup.customQrUrl || qrUrl;
 
-  const bankName = BANKS.find((bank) => bank.bin === setup.bankBin)?.name ?? "";
+  const bankName = bankByBin(setup.bankBin)?.name ?? "";
   const accountHolder = (setup.bankAccountName ?? "").trim();
 
   const attendedDates = useMemo(
