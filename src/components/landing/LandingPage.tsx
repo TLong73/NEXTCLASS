@@ -87,15 +87,16 @@ function Hero() {
         className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(ellipse_85%_60%_at_50%_0%,rgba(59,130,246,0.10),transparent_72%)]"
       />
 
-      <div className="mx-auto grid max-w-7xl items-center gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[minmax(0,0.78fr)_minmax(0,1.22fr)] lg:gap-10 lg:py-12">
-        <div>
-          <p className="inline-flex rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-1.5 text-xs font-semibold text-[#2563EB]">
-            Giải pháp quản lý cho cơ sở bồi dưỡng và giáo viên
-          </p>
-          <h1 className="font-heading mt-5 text-balance text-[2rem] font-extrabold leading-[1.12] tracking-tight text-[#0F172A] sm:text-5xl lg:text-[2.75rem] xl:text-[3rem]">
-            Quản lý lớp, chấm bài cùng AI và thu học phí{" "}
-            <span className="text-[#2563EB]">nhanh gọn.</span>
-          </h1>
+<div className="mx-auto grid max-w-6xl items-center gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[minmax(0,0.82fr)_minmax(0,1.18fr)] lg:gap-10 lg:py-12">
+  <div>
+    <p className="inline-flex rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-1.5 text-xs font-semibold text-[#2563EB]">
+      Giải pháp quản lý cho cơ sở bồi dưỡng và giáo viên
+    </p>
+    <h1 className="font-heading mt-5 text-balance text-[2rem] font-extrabold leading-[1.12] tracking-tight text-[#0F172A] sm:text-5xl lg:text-[2.4rem] xl:text-[2.75rem]">
+      Quản lý lớp, chấm bài cùng AI và thu học phí{" "}
+      <span className="text-[#2563EB]">nhanh gọn.</span>
+    </h1>
+
           <p className="mt-4 max-w-xl text-lg leading-7 text-[#475569]">
             Vận hành lớp học khó — Đã có NextClass lo.
           </p>

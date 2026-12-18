@@ -41,12 +41,13 @@ const SLIDES: Slide[] = [
       h: 760,
     },
     card: {
-      src: "/images/score-card.webp",
+      src: "/images/score-card-v2.webp", // sửa lại đúng tên + đuôi file từ lệnh ls
       alt: "Phiếu báo điểm gửi Zalo kèm nhận xét AI",
       w: 1080,
       h: 980,
     },
   },
+
   {
     id: "tuition-tuition-card",
     board: {
