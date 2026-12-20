@@ -30,12 +30,15 @@ import {
   type ClassSlipSettings,
   type PaymentRecord,
   type PaymentSetup,
+  type QrDisplayMode,
   type StudentFeeOverride,
 } from "@/lib/classStore";
 import { currentTuitionMonth, quoteClassPeriod, type TodayStatus, type TuitionQuote } from "@/lib/billing";
 import { fileSlug, formatVnd, stripVietnamese, vietQrUrl } from "@/lib/format";
 import { BANKS, bankByBin } from "@/lib/banks";
 import { MenuSelect } from "@/components/ui/MenuSelect";
+
+const VIETNAM_TZ = "Asia/Ho_Chi_Minh";
 
 const SLIP_THEMES = [
   {
@@ -146,6 +149,7 @@ export function TuitionPanel({
   initialFilter,
   onPaymentSetup,
   onTogglePaid,
+  onMarkSent,
 }: {
   classId: string;
   classes: ClassRoom[];
@@ -157,7 +161,20 @@ export function TuitionPanel({
   paymentSetup: PaymentSetup;
   initialFilter?: "all" | "open" | "paid";
   onPaymentSetup: (patch: Partial<PaymentSetup>) => void;
-  onTogglePaid: (input: { studentId: string; billingPeriod: string; sessionsCount: number; amount: number; paid: boolean; packageCredit?: number }) => void;
+  onTogglePaid: (input: {
+    studentId: string;
+    billingPeriod: string;
+    sessionsCount: number;
+    amount: number;
+    paid: boolean;
+    packageCredit?: number;
+  }) => void;
+  onMarkSent?: (input: {
+    studentId: string;
+    billingPeriod: string;
+    sessionsCount: number;
+    amount: number;
+  }) => void;
 }) {
   const room = classes.find((item) => item.id === classId) ?? classes[0];
   const [period, setPeriod] = useState(currentTuitionMonth);
@@ -172,18 +189,34 @@ export function TuitionPanel({
     if (initialFilter) setFilter(initialFilter);
   }, [initialFilter]);
 
+  useEffect(() => {
+    setSlipId(null);
+  }, [classId]);
+
+  const paymentById = useMemo(
+    () => new Map(payments.map((item) => [item.id, item])),
+    [payments],
+  );
+
   if (!room) return null;
 
   const settings = classSlipSettings(paymentSetup, room.id, room.fee);
+  // Dùng room.fee làm nguồn đơn giá duy nhất để khớp khi sửa học phí ở tab Lớp học.
+  const effectiveFee =
+    typeof room.fee === "number" && Number.isFinite(room.fee) && room.fee >= 0
+      ? room.fee
+      : settings.feePerSession;
+
   const quoted = quoteClassPeriod({
     mode: room.billingMode || "postpaid",
-    fee: settings.feePerSession,
+    fee: effectiveFee,
     plannedSessions: room.plannedSessions || 8,
     packageSize: room.packageSize || 8,
     period,
     students: students.map((student) => {
-      const override = paymentSetup.overrides[`${room.id}:${student.id}`];
-      const record = payments.find((item) => item.id === paymentId(room.id, student.id, period));
+      const scopedKey = paymentId(room.id, student.id, period);
+      const override = paymentSetup.overrides[scopedKey];
+      const record = paymentById.get(scopedKey);
       return {
         id: student.id,
         toppedUp: student.remainingSessions,
@@ -194,15 +227,34 @@ export function TuitionPanel({
       };
     }),
   });
+
   const rows = students.flatMap((student) => {
     const line = quoted.rows.find((item) => item.id === student.id);
     if (!line) return [];
-    const override = paymentSetup.overrides[`${room.id}:${student.id}`];
-    const record = payments.find((item) => item.id === paymentId(room.id, student.id, period));
-    return [{ student, override, quote: line.quote, record, paid: line.paid }];
+    const scopedKey = paymentId(room.id, student.id, period);
+    const override = paymentSetup.overrides[scopedKey];
+    const record = paymentById.get(scopedKey);
+    const quotedTotal = Math.max(0, line.quote.total);
+    const hasLockedAmount =
+      line.paid && typeof record?.amount === "number" && Number.isFinite(record.amount);
+    const displayAmount = hasLockedAmount ? Math.max(0, record.amount) : quotedTotal;
+    return [
+      {
+        student,
+        override,
+        quote: { ...line.quote, total: quotedTotal },
+        record,
+        paid: line.paid,
+        displayAmount,
+        hasAmountDiff: hasLockedAmount && Math.max(0, record.amount) !== quotedTotal,
+      },
+    ];
   });
-  const expected = rows.reduce((sum, row) => sum + row.quote.total, 0);
-  const collected = rows.filter((row) => row.paid).reduce((sum, row) => sum + row.quote.total, 0);
+
+  const collected = rows.filter((row) => row.paid).reduce((sum, row) => sum + row.displayAmount, 0);
+  const outstanding = rows.filter((row) => !row.paid).reduce((sum, row) => sum + row.displayAmount, 0);
+  const expected = collected + outstanding;
+
   const needle = query.trim().toLowerCase();
   const listed = rows.filter((row) => {
     if (filter === "paid" && !row.paid) return false;
@@ -214,16 +266,30 @@ export function TuitionPanel({
   const slipIndex = slipId ? navPool.findIndex((row) => row.student.id === slipId) : -1;
   const openSlip = slipIndex >= 0 ? navPool[slipIndex] : null;
   const prevStudentId = slipIndex > 0 ? navPool[slipIndex - 1].student.id : null;
-  const nextStudentId = slipIndex >= 0 && slipIndex < navPool.length - 1 ? navPool[slipIndex + 1].student.id : null;
+  const nextStudentId =
+    slipIndex >= 0 && slipIndex < navPool.length - 1 ? navPool[slipIndex + 1].student.id : null;
 
   const activeTheme = SLIP_THEMES.find((item) => item.id === themeId) ?? SLIP_THEMES[0];
-  const classCode = stripVietnamese(room.name).replace(/[^A-Za-z0-9]/g, "").slice(0, 12).toUpperCase() || room.id.toUpperCase();
+  const cleanRoomName = room.name.replace(/^lớp\s+/i, "").trim();
+  const classCode =
+    stripVietnamese(cleanRoomName).replace(/[^A-Za-z0-9]/g, "").slice(0, 12).toUpperCase() ||
+    room.id.replace(/[^A-Za-z0-9]/g, "").slice(0, 12).toUpperCase() ||
+    "LOP";
   const heading = teacher.startsWith("Lớp") ? teacher : room.name;
 
   function saveOverride(studentId: string, patch: Partial<StudentFeeOverride>) {
-    const key = `${room.id}:${studentId}`;
-    const current = paymentSetup.overrides[key] ?? { billableSessions: null, adjustment: 0, reason: "" };
-    onPaymentSetup({ overrides: { ...paymentSetup.overrides, [key]: { ...current, ...patch } } });
+    const key = paymentId(room.id, studentId, period);
+    const current = paymentSetup.overrides[key] ?? {
+      billableSessions: null,
+      adjustment: 0,
+      reason: "",
+    };
+    onPaymentSetup({
+      overrides: {
+        ...paymentSetup.overrides,
+        [key]: { ...current, ...patch },
+      },
+    });
   }
 
   return (
@@ -243,11 +309,11 @@ export function TuitionPanel({
           </button>
           <button
             type="button"
-            onClick={() => downloadLedger(period, rows)}
+            onClick={() => downloadLedger(cleanRoomName, period, rows)}
             className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-xs font-semibold text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Xuất Excel</span>
+            <span>Xuất Excel (CSV)</span>
           </button>
         </div>
       </div>
@@ -274,7 +340,7 @@ export function TuitionPanel({
           iconBg="#FFEDD5"
           iconColor="#C2410C"
           label="Chưa thu"
-          value={formatVnd(Math.max(0, expected - collected))}
+          value={formatVnd(outstanding)}
           tone="#C2410C"
         />
       </div>
@@ -292,7 +358,9 @@ export function TuitionPanel({
               key={id}
               type="button"
               onClick={() => setFilter(id)}
-              className={`h-8 cursor-pointer rounded-lg px-3 text-xs font-semibold ${filter === id ? "bg-[#EFF6FF] text-[#2563EB]" : "text-[#475569]"}`}
+              className={`h-8 cursor-pointer rounded-lg px-3 text-xs font-semibold ${
+                filter === id ? "bg-[#EFF6FF] text-[#2563EB]" : "text-[#475569]"
+              }`}
             >
               {label}
             </button>
@@ -326,86 +394,126 @@ export function TuitionPanel({
                 </td>
               </tr>
             ) : (
-              listed.map((row, index) => (
-                <tr key={row.student.id} className="border-b border-[#E2E8F0] last:border-0 hover:bg-[#F8FAFC]">
-                  <td className="px-3 py-3 text-[#64748B] tabular-nums">{index + 1}</td>
-                  <td className="px-3 py-3">
-                    <p className="font-medium">
-                      <span className="inline-flex items-center gap-2">
-                        {row.student.name}
-                        {sentMarks.sent[`tuition:${room.id}:${row.student.id}:${period}`] ? (
-                          <span className="rounded-full bg-[#DCFCE7] px-1.5 py-0.5 text-[10px] font-semibold text-[#15803D]">Đã gửi</span>
-                        ) : null}
-                      </span>
-                    </p>
-                    <p className="text-xs text-[#64748B]">{row.student.phone || "Chưa có SĐT"}</p>
-                  </td>
-                  <td className="px-3 py-3 text-xs text-[#334155] tabular-nums">
-                    <div className="inline-flex flex-wrap items-center gap-1.5">
-                      <span>
-                        Có mặt <strong className="font-semibold text-[#0F172A]">{row.quote.present}</strong>
-                        {" · "}
-                        Nghỉ <strong className="font-semibold text-[#0F172A]">{row.quote.absent}</strong>
-                      </span>
-                      <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-semibold text-[#475569]">
-                   
-                      </span>
-                    </div>
-                  </td>
-                  <td className="px-3 py-3 tabular-nums">
-                    <p className="font-heading font-bold text-[#0F172A]">{formatVnd(row.quote.total)}</p>
-                    {row.override?.adjustment ? (
-                      <p
-                        className={`mt-0.5 text-[11px] font-medium ${
-                          row.override.adjustment < 0 ? "text-[#15803D]" : "text-[#B45309]"
+              listed.map((row, index) => {
+                const isSent =
+                  !row.paid &&
+                  (Boolean(sentMarks.sent[`tuition:${room.id}:${row.student.id}:${period}`]) ||
+                    row.record?.status === "sent");
+                return (
+                  <tr
+                    key={row.student.id}
+                    className="border-b border-[#E2E8F0] last:border-0 hover:bg-[#F8FAFC]"
+                  >
+                    <td className="px-3 py-3 text-[#64748B] tabular-nums">{index + 1}</td>
+                    <td className="px-3 py-3">
+                      <p className="font-medium">
+                        <span className="inline-flex items-center gap-2">
+                          {row.student.name}
+                          {isSent ? (
+                            <span className="rounded-full bg-[#DCFCE7] px-1.5 py-0.5 text-[10px] font-semibold text-[#15803D]">
+                              Đã gửi
+                            </span>
+                          ) : null}
+                        </span>
+                      </p>
+                      <p className="text-xs text-[#64748B]">
+                        {row.student.phone || "Chưa có SĐT"}
+                      </p>
+                    </td>
+                    <td className="px-3 py-3 text-xs text-[#334155] tabular-nums">
+                      <div className="inline-flex flex-wrap items-center gap-1.5">
+                        <span>
+                          Có mặt{" "}
+                          <strong className="font-semibold text-[#0F172A]">
+                            {row.quote.present}
+                          </strong>
+                          {" · "}
+                          Nghỉ{" "}
+                          <strong className="font-semibold text-[#0F172A]">
+                            {row.quote.absent}
+                          </strong>
+                        </span>
+                        <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-semibold text-[#475569]">
+                          {room.billingMode === "session_package"
+                            ? `Còn ${row.student.remainingSessions} buổi`
+                            : `Tính phí ${row.quote.billable} buổi`}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-3 py-3 tabular-nums">
+                      <p className="font-heading font-bold text-[#0F172A]">
+                        {formatVnd(row.displayAmount)}
+                      </p>
+                      {row.hasAmountDiff ? (
+                        <p className="mt-0.5 text-[11px] font-medium text-[#64748B]">
+                          Tính lại hiện tại: {formatVnd(row.quote.total)}
+                        </p>
+                      ) : row.override?.adjustment ? (
+                        <p
+                          className={`mt-0.5 text-[11px] font-medium ${
+                            row.override.adjustment < 0 ? "text-[#15803D]" : "text-[#B45309]"
+                          }`}
+                        >
+                          Điều chỉnh: {formatSignedVnd(row.override.adjustment)}
+                        </p>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-3">
+                      <button
+                        type="button"
+                        title={
+                          row.paid
+                            ? "Bấm để chuyển về Chưa thu"
+                            : "Bấm để đánh dấu Đã thu"
+                        }
+                        onClick={() =>
+                          onTogglePaid({
+                            studentId: row.student.id,
+                            billingPeriod: period,
+                            sessionsCount: row.paid
+                              ? row.record?.sessionsCount ?? row.quote.billable
+                              : row.quote.billable,
+                            amount: row.displayAmount,
+                            paid: !row.paid,
+                            packageCredit:
+                              !row.paid && room.billingMode === "session_package"
+                                ? Math.max(0, room.packageSize || 8)
+                                : undefined,
+                          })
+                        }
+                        className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-[0.98] ${
+                          row.paid
+                            ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#15803D] hover:border-[#6EE7B7] hover:bg-[#D1FAE5]"
+                            : "border-[#FED7AA] bg-[#FFF7ED] text-[#C2410C] hover:border-[#FDBA74] hover:bg-[#FFEDD5]"
                         }`}
                       >
-                        Điều chỉnh: {formatSignedVnd(row.override.adjustment)}
-                      </p>
-                    ) : null}
-                  </td>
-                  <td className="px-3 py-3">
-                    <button
-                      type="button"
-                      title={row.paid ? "Bấm để chuyển về Chưa thu" : "Bấm để đánh dấu Đã thu"}
-                      onClick={() =>
-                        onTogglePaid({
-                          studentId: row.student.id,
-                          billingPeriod: period,
-                          sessionsCount: row.quote.billable,
-                          amount: row.quote.total,
-                          paid: !row.paid,
-                          packageCredit: room.billingMode === "session_package" ? room.packageSize : 0,
-                        })
-                      }
-                      className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-[0.98] ${
-                        row.paid
-                          ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#15803D] hover:border-[#6EE7B7] hover:bg-[#D1FAE5]"
-                          : "border-[#FED7AA] bg-[#FFF7ED] text-[#C2410C] hover:border-[#FDBA74] hover:bg-[#FFEDD5]"
-                      }`}
-                    >
-                      {row.paid ? (
-                        <Check className="h-3.5 w-3.5 shrink-0" />
-                      ) : (
-                        <Clock className="h-3.5 w-3.5 shrink-0" />
-                      )}
-                      <span>{row.paid ? "Đã thu" : "Chưa thu"}</span>
-                      <ChevronDown className="h-3 w-3 opacity-70" />
-                    </button>
-                    {row.paid && row.record?.paidAt ? <p className="mt-1 text-[11px] text-[#64748B]">{formatPaidAt(row.record.paidAt)}</p> : null}
-                  </td>
-                  <td className="px-3 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setSlipId(row.student.id)}
-                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white transition hover:bg-[#1D4ED8]"
-                    >
-                      <FileText className="h-3.5 w-3.5" />
-                      <span>Phiếu học phí</span>
-                    </button>
-                  </td>
-                </tr>
-              ))
+                        {row.paid ? (
+                          <Check className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <Clock className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{row.paid ? "Đã thu" : "Chưa thu"}</span>
+                        <ChevronDown className="h-3 w-3 opacity-70" />
+                      </button>
+                      {row.paid && row.record?.paidAt ? (
+                        <p className="mt-1 text-[11px] text-[#64748B]">
+                          {formatPaidAt(row.record.paidAt)}
+                        </p>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSlipId(row.student.id)}
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white transition hover:bg-[#1D4ED8]"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>Phiếu học phí</span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -414,6 +522,7 @@ export function TuitionPanel({
       {settingsOpen ? (
         <SettingsModal
           room={room}
+          effectiveFee={effectiveFee}
           settings={settings}
           setup={paymentSetup as SafePaymentSetup}
           onClose={() => setSettingsOpen(false)}
@@ -424,10 +533,15 @@ export function TuitionPanel({
               bankAccount: next.bankAccount,
               bankAccountName: next.bankAccountName,
               customQrUrl: next.customQrUrl,
-              qrMode: next.customQrUrl ? "upload" : "auto",
+              qrMode: next.qrMode,
               classes: {
                 ...paymentSetup.classes,
-                [room.id]: { ...settings, feePerSession: next.feePerSession, cardTitle: next.cardTitle, noteTemplate: next.noteTemplate },
+                [room.id]: {
+                  ...settings,
+                  feePerSession: next.feePerSession,
+                  cardTitle: next.cardTitle,
+                  noteTemplate: next.noteTemplate,
+                },
               },
             } as Partial<PaymentSetup>);
             setSettingsOpen(false);
@@ -437,9 +551,11 @@ export function TuitionPanel({
 
       {openSlip ? (
         <SlipDrawer
-          teacher={teacher}
+        teacher={teacher}
           heading={heading}
           room={room}
+          cleanRoomName={cleanRoomName}
+          effectiveFee={effectiveFee}
           period={period}
           classCode={classCode}
           settings={settings}
@@ -447,8 +563,11 @@ export function TuitionPanel({
           attendance={attendance}
           student={openSlip.student}
           quote={openSlip.quote}
+          displayAmount={openSlip.displayAmount}
+          paid={openSlip.paid}
           override={openSlip.override}
           theme={activeTheme}
+          modalOpen={settingsOpen}
           onSelectTheme={setThemeId}
           positionLabel={`${slipIndex + 1}/${navPool.length}`}
           onPrev={prevStudentId ? () => setSlipId(prevStudentId) : undefined}
@@ -456,7 +575,15 @@ export function TuitionPanel({
           onClose={() => setSlipId(null)}
           onOverride={(patch) => saveOverride(openSlip.student.id, patch)}
           onOpenSettings={() => setSettingsOpen(true)}
-          onCopied={() => sentMarks.mark(`tuition:${room.id}:${openSlip.student.id}:${period}`)}
+          onCopied={() => {
+            sentMarks.mark(`tuition:${room.id}:${openSlip.student.id}:${period}`);
+            onMarkSent?.({
+              studentId: openSlip.student.id,
+              billingPeriod: period,
+              sessionsCount: openSlip.quote.billable,
+              amount: openSlip.displayAmount,
+            });
+          }}
         />
       ) : null}
     </section>
@@ -489,7 +616,10 @@ function Stat({
         </span>
         <p className="text-xs font-semibold text-[#475569]">{label}</p>
       </div>
-      <p className="mt-2.5 font-heading text-xl font-extrabold tracking-tight tabular-nums sm:text-2xl" style={{ color: tone }}>
+      <p
+        className="mt-2.5 font-heading text-xl font-extrabold tracking-tight tabular-nums sm:text-2xl"
+        style={{ color: tone }}
+      >
         {value}
       </p>
     </div>
@@ -498,12 +628,14 @@ function Stat({
 
 function SettingsModal({
   room,
+  effectiveFee,
   settings,
   setup,
   onClose,
   onSave,
 }: {
   room: ClassRoom;
+  effectiveFee: number;
   settings: ClassSlipSettings;
   setup: SafePaymentSetup;
   onClose: () => void;
@@ -515,22 +647,52 @@ function SettingsModal({
     bankAccount: string;
     bankAccountName: string;
     customQrUrl: string | null;
+    qrMode: QrDisplayMode;
   }) => void;
 }) {
   const uploadRef = useRef<HTMLInputElement>(null);
-  const [fee, setFee] = useState(settings.feePerSession || room.fee || 150000);
+  const initialFee = Number.isFinite(effectiveFee)
+    ? Math.max(0, effectiveFee)
+    : Number.isFinite(room.fee)
+      ? Math.max(0, room.fee)
+      : 0;
+  const [feeText, setFeeText] = useState(() => formatFeeInput(initialFee));
   const [title, setTitle] = useState(settings.cardTitle);
   const [note, setNote] = useState(settings.noteTemplate);
-  const [bankBin, setBankBin] = useState(setup.bankBin || "970422");
-  const [account, setAccount] = useState(setup.bankAccount);
+  const [bankBin, setBankBin] = useState(setup.bankBin || "");
+  const [account, setAccount] = useState((setup.bankAccount ?? "").replace(/\D/g, ""));
   const [accountName, setAccountName] = useState(setup.bankAccountName ?? "");
-  const [qr, setQr] = useState(setup.customQrUrl);
+  const [qr, setQr] = useState<string | null>(setup.customQrUrl ?? null);
+  const [qrMode, setQrMode] = useState<QrDisplayMode>(() => {
+    if (setup.qrMode === "hidden" || setup.qrMode === "upload" || setup.qrMode === "auto") {
+      return setup.qrMode;
+    }
+    return setup.customQrUrl ? "upload" : "auto";
+  });
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   async function onFile(file: File | undefined) {
     if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) {
+      setError("Vui lòng chọn ảnh PNG, JPEG hoặc WebP.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError("Ảnh QR quá lớn (tối đa 10 MB).");
+      return;
+    }
     try {
-      setQr(await normalizeQrFile(file));
+      const normalized = await normalizeQrFile(file);
+      setQr(normalized);
+      setQrMode("upload");
       setError("");
     } catch {
       setError("Không đọc được ảnh QR.");
@@ -538,44 +700,92 @@ function SettingsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#0F172A]/40 p-3 sm:items-center">
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#0F172A]/40 p-3 sm:items-center"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
       <form
         className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-4"
         onSubmit={(event) => {
           event.preventDefault();
-          if (/học\s*phí/i.test(note)) {
-            setError("Nội dung chuyển khoản không ghi từ Học phí.");
+          const cleanedNote = note.trim() || DEFAULT_NOTE_TEMPLATE;
+          if (containsForbiddenTuitionWord(cleanedNote)) {
+            setError('Nội dung chuyển khoản không được ghi chữ "Học phí" (kể cả không dấu).');
             return;
           }
+          const cleanAccount = account.replace(/\D/g, "");
+          const cleanBin = bankBin.replace(/\D/g, "");
+          if (cleanAccount.length > 0 && !/^\d{6}$/.test(cleanBin)) {
+            setError("Vui lòng chọn đúng ngân hàng tương ứng với số tài khoản.");
+            return;
+          }
+          if (cleanAccount.length > 0 && (cleanAccount.length < 6 || cleanAccount.length > 19)) {
+            setError("Số tài khoản hợp lệ gồm 6–19 chữ số.");
+            return;
+          }
+          if (qrMode === "upload" && !qr) {
+            setError("Bạn đang chọn dùng ảnh QR cá nhân nhưng chưa tải ảnh lên.");
+            return;
+          }
+          const parsedFee = feeText.trim() ? Number(feeText.replace(/\D/g, "")) : 0;
           onSave({
-            feePerSession: fee,
+            feePerSession: Number.isFinite(parsedFee) ? Math.max(0, parsedFee) : 0,
             cardTitle: title.trim() || DEFAULT_CARD_TITLE,
-            noteTemplate: note.trim() || DEFAULT_NOTE_TEMPLATE,
-            bankBin,
-            bankAccount: account.replace(/\D/g, ""),
-            bankAccountName: accountName.trim().toUpperCase(),
+            noteTemplate: cleanedNote,
+            bankBin: cleanBin,
+            bankAccount: cleanAccount,
+            bankAccountName: accountName.replace(/\s+/g, " ").trim().toUpperCase(),
             customQrUrl: qr,
+            qrMode,
           });
         }}
       >
         <div className="flex items-center justify-between">
           <p className="font-heading text-lg font-bold">Cài đặt học phí &amp; QR</p>
-          <button type="button" aria-label="Đóng" onClick={onClose} className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]">
+          <button
+            type="button"
+            aria-label="Đóng"
+            onClick={onClose}
+            className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+          >
             <X className="h-5 w-5" />
           </button>
         </div>
+
         <label className="mt-3 block text-xs font-medium text-[#475569]">
           Đơn giá mỗi buổi (VNĐ)
-          <input value={formatFeeInput(fee)} onChange={(event) => setFee(Number(event.target.value.replace(/\D/g, "")) || 0)} inputMode="numeric" className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm" />
+          <input
+            value={feeText}
+            onChange={(event) => {
+              const digits = event.target.value.replace(/\D/g, "");
+              setFeeText(digits ? new Intl.NumberFormat("vi-VN").format(Number(digits)) : "");
+            }}
+            placeholder="0"
+            inputMode="numeric"
+            className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm tabular-nums"
+          />
         </label>
+
         <label className="mt-3 block text-xs font-medium text-[#475569]">
           Tiêu đề phiếu
-          <input value={title} onChange={(event) => setTitle(event.target.value)} className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm" />
+          <input
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm"
+          />
         </label>
+
         <label className="mt-3 block text-xs font-medium text-[#475569]">
           Mẫu nội dung chuyển khoản
-          <input value={note} onChange={(event) => setNote(event.target.value)} className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm" />
+          <input
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm"
+          />
         </label>
+
         <div className="mt-3 grid gap-2 sm:grid-cols-2">
           <label className="text-xs font-medium text-[#475569]">
             Ngân hàng
@@ -586,20 +796,34 @@ function SettingsModal({
                 searchPlaceholder="Tìm tên hoặc mã, ví dụ VCB, MB"
                 value={bankBin}
                 onChange={setBankBin}
-                options={BANKS.map((bank) => ({
-                  value: bank.bin,
-                  label: `${bank.code} · ${bank.name}`,
-                  hint: bank.bin,
-                  search: `${bank.code} ${bank.name} ${bank.bin}`,
-                }))}
+                options={[
+                  {
+                    value: "",
+                    label: "— Chọn ngân hàng —",
+                    hint: "",
+                    search: "chua chon khong",
+                  },
+                  ...BANKS.map((bank) => ({
+                    value: bank.bin,
+                    label: `${bank.code} · ${bank.name}`,
+                    hint: bank.bin,
+                    search: `${bank.code} ${bank.name} ${bank.bin}`,
+                  })),
+                ]}
               />
             </div>
           </label>
           <label className="text-xs font-medium text-[#475569]">
             Số tài khoản
-            <input value={account} onChange={(event) => setAccount(event.target.value.replace(/\D/g, "").slice(0, 19))} inputMode="numeric" className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm" />
+            <input
+              value={account}
+              onChange={(event) => setAccount(event.target.value.replace(/\D/g, "").slice(0, 19))}
+              inputMode="numeric"
+              className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm tabular-nums"
+            />
           </label>
         </div>
+
         <label className="mt-3 block text-xs font-medium text-[#475569]">
           Tên chủ tài khoản
           <input
@@ -609,25 +833,102 @@ function SettingsModal({
             className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm uppercase"
           />
         </label>
+
         <div className="mt-3 rounded-xl border border-[#E2E8F0] p-3">
-          <p className="text-sm font-semibold">Hoặc tải ảnh mã QR cá nhân lên</p>
-          <input ref={uploadRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(event) => void onFile(event.target.files?.[0])} />
-          <button type="button" onClick={() => uploadRef.current?.click()} className="mt-2 h-9 cursor-pointer rounded-xl border border-[#E2E8F0] px-3 text-xs font-semibold hover:border-[#2563EB] hover:text-[#2563EB]">
-            Tải ảnh QR
-          </button>
-          {qr ? (
-            <div className="mt-2 flex items-center gap-3">
-              <img src={qr} alt="QR cá nhân" className="h-16 w-16 rounded-md border border-[#E2E8F0] object-contain" />
-              <button type="button" onClick={() => setQr(null)} className="cursor-pointer text-xs font-semibold text-[#B91C1C]">
-                Gỡ ảnh QR cá nhân
+          <p className="text-xs font-semibold text-[#334155]">Chế độ hiển thị mã QR trên phiếu</p>
+          <div className="mt-2 grid grid-cols-3 gap-1 rounded-lg bg-[#F1F5F9] p-1">
+            {(
+              [
+                ["auto", "VietQR tự động"],
+                ["upload", "QR cá nhân"],
+                ["hidden", "Ẩn mã QR"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => {
+                  setQrMode(mode);
+                  setError("");
+                }}
+                className={`h-8 cursor-pointer rounded-md px-2 text-xs font-semibold transition ${
+                  qrMode === mode
+                    ? "bg-white text-[#2563EB] shadow-sm"
+                    : "text-[#475569] hover:text-[#0F172A]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <input
+            ref={uploadRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(event) => {
+              void onFile(event.target.files?.[0]);
+              event.target.value = "";
+            }}
+          />
+
+          {qrMode === "upload" ? (
+            <div className="mt-2.5">
+              <button
+                type="button"
+                onClick={() => uploadRef.current?.click()}
+                className="h-9 cursor-pointer rounded-xl border border-[#E2E8F0] px-3 text-xs font-semibold hover:border-[#2563EB] hover:text-[#2563EB]"
+              >
+                {qr ? "Đổi ảnh QR cá nhân" : "Tải ảnh QR"}
+              </button>
+              {qr ? (
+                <div className="mt-2 flex items-center gap-3">
+                  <img
+                    src={qr}
+                    alt="QR cá nhân"
+                    className="h-16 w-16 rounded-md border border-[#E2E8F0] object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQr(null);
+                      setQrMode("auto");
+                    }}
+                    className="cursor-pointer text-xs font-semibold text-[#B91C1C]"
+                  >
+                    Gỡ ảnh QR cá nhân
+                  </button>
+                </div>
+              ) : (
+                <p className="mt-1.5 text-xs text-[#64748B]">Chưa có ảnh QR cá nhân được tải lên.</p>
+              )}
+            </div>
+          ) : qrMode === "auto" ? (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-[#15803D]">
+                Đang dùng VietQR tự động theo số tiền từng học sinh.
+              </p>
+              <button
+                type="button"
+                onClick={() => uploadRef.current?.click()}
+                className="cursor-pointer text-xs font-semibold text-[#2563EB] hover:underline"
+              >
+                Hoặc tải ảnh QR riêng
               </button>
             </div>
           ) : (
-            <p className="mt-2 text-xs text-[#15803D]">Đang dùng VietQR tự động.</p>
+            <p className="mt-2 text-xs text-[#64748B]">
+              Mã QR sẽ được ẩn khỏi phiếu; thông tin chuyển khoản vẫn hiển thị nếu đã nhập STK.
+            </p>
           )}
         </div>
+
         {error ? <p className="mt-2 text-sm text-[#B91C1C]">{error}</p> : null}
-        <button type="submit" className="mt-4 h-10 w-full cursor-pointer rounded-xl bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8]">
+        <button
+          type="submit"
+          className="mt-4 h-10 w-full cursor-pointer rounded-xl bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+        >
           Lưu cài đặt
         </button>
       </form>
@@ -635,80 +936,60 @@ function SettingsModal({
   );
 }
 
-function resolveTeacherShortLabel(teacher: string): string {
-  const extractFromText = (source: string): string => {
-    const match = source.match(/\b(thầy|cô)\s+([a-zA-ZÀ-ỹĐđ]+)/i);
-    if (!match) return "";
-    const role = match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
-    const name = match[2].charAt(0).toUpperCase() + match[2].slice(1).toLowerCase();
-    return `${role} ${name}`;
-  };
+// Chỉ lấy tên từ prop `teacher`, không quét DOM hay localStorage.
+function formatTeacherShortLabel(teacher: string): string {
+  const cleaned = teacher.replace(/\s+/g, " ").trim();
+  if (!cleaned || /^lớp\b/i.test(cleaned)) return "";
 
-  if (typeof document !== "undefined") {
-    const bodyText = document.body?.innerText ?? "";
-    const greetingMatch = bodyText.match(/xin\s+chào[^\n\r,]*,\s*([^\n\r]+)/i);
-    if (greetingMatch?.[1]) {
-      const fromGreeting = extractFromText(greetingMatch[1]);
-      if (fromGreeting) return fromGreeting;
-    }
-    const fromBody = extractFromText(bodyText);
-    if (fromBody) return fromBody;
+  const honorificMatch = cleaned.match(/^(thầy|cô)\s+(.+)$/i);
+  if (honorificMatch) {
+    const role = honorificMatch[1].charAt(0).toUpperCase() + honorificMatch[1].slice(1).toLowerCase();
+    const nameParts = honorificMatch[2].split(/\s+/).filter(Boolean);
+    const givenName = nameParts.pop() ?? "";
+    if (!givenName) return role;
+    return `${role} ${givenName.charAt(0).toUpperCase() + givenName.slice(1).toLowerCase()}`;
   }
 
-  const fromProp = extractFromText(teacher);
-  if (fromProp) return fromProp;
+  return cleaned.length <= 32 ? cleaned : cleaned.split(/\s+/).pop() ?? "";
+}
 
-  if (typeof window !== "undefined") {
-    try {
-      let role = "";
-      let name = "";
-      for (let i = 0; i < window.localStorage.length; i += 1) {
-        const key = window.localStorage.key(i);
-        const raw = key ? window.localStorage.getItem(key) : null;
-        if (!key || !raw) continue;
-        const val = raw.replace(/^"|"$/g, "").trim();
-        const combined = extractFromText(val);
-        if (combined) return combined;
-        if (!role && /^(thầy|cô)$/i.test(val)) {
-          role = val.charAt(0).toUpperCase() + val.slice(1).toLowerCase();
-        }
-        if (
-          !name &&
-          /name|teacher|user|profile|account/i.test(key) &&
-          val.length > 0 &&
-          val.length <= 60 &&
-          !val.startsWith("{") &&
-          !val.startsWith("[")
-        ) {
-          const parts = val.replace(/\b(thầy|cô)\b/gi, "").trim().split(/\s+/).filter(Boolean);
-          const last = parts.pop() ?? "";
-          if (last) {
-            name = last.charAt(0).toUpperCase() + last.slice(1).toLowerCase();
-          }
-        }
-      }
-      if (name) return role ? `${role} ${name}` : name;
-    } catch {
-      // Bỏ qua lỗi truy cập localStorage
+function containsForbiddenTuitionWord(text: string): boolean {
+  const normalized = stripVietnamese(text).toLowerCase().replace(/[\s._-]+/g, "");
+  return normalized.includes("hocphi");
+}
+
+function resolveTransferNote(template: string, studentName: string, classCode: string): string {
+  const cleanStudent = stripVietnamese(studentName).replace(/\s+/g, " ").trim();
+  return (template || DEFAULT_NOTE_TEMPLATE)
+    .replace(/\[ten\s*hoc\s*sinh\]/gi, cleanStudent)
+    .replace(/\[tên\s*học\s*sinh\]/gi, cleanStudent)
+    .replace(/\[ma\s*lop\]/gi, classCode)
+    .replace(/\[mã\s*lớp\]/gi, classCode)
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function withQrOnlyTemplate(rawUrl: string): string {
+  if (!rawUrl) return "";
+  try {
+    const isRelative = rawUrl.startsWith("/");
+    const parsed = new URL(rawUrl, isRelative ? "https://nextclass.local" : undefined);
+    parsed.searchParams.set("template", "qr_only");
+    return isRelative ? `${parsed.pathname}${parsed.search}${parsed.hash}` : parsed.toString();
+  } catch {
+    if (/([?&])template=/.test(rawUrl)) {
+      return rawUrl.replace(/([?&])template=[^&]*/, "$1template=qr_only");
     }
+    return `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}template=qr_only`;
   }
-
-  const fallbackParts = teacher
-    .replace(/^lớp\s+/i, "")
-    .replace(/\b(thầy|cô)\b/gi, "")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  const fallbackLast = fallbackParts.pop() ?? "";
-  return fallbackLast
-    ? fallbackLast.charAt(0).toUpperCase() + fallbackLast.slice(1).toLowerCase()
-    : "";
 }
 
 function SlipDrawer({
   teacher,
   heading,
   room,
+  cleanRoomName,
+  effectiveFee,
   period,
   classCode,
   settings,
@@ -716,8 +997,11 @@ function SlipDrawer({
   attendance,
   student,
   quote,
+  displayAmount,
+  paid,
   override,
   theme,
+  modalOpen,
   onSelectTheme,
   positionLabel,
   onPrev,
@@ -730,6 +1014,8 @@ function SlipDrawer({
   teacher: string;
   heading: string;
   room: ClassRoom;
+  cleanRoomName: string;
+  effectiveFee: number;
   period: string;
   classCode: string;
   settings: ClassSlipSettings;
@@ -737,8 +1023,11 @@ function SlipDrawer({
   attendance: Record<string, TodayStatus>;
   student: DemoStudent;
   quote: Quote;
+  displayAmount: number;
+  paid: boolean;
   override?: StudentFeeOverride;
   theme: SlipTheme;
+  modalOpen: boolean;
   onSelectTheme: (id: string) => void;
   positionLabel: string;
   onPrev?: () => void;
@@ -757,56 +1046,94 @@ function SlipDrawer({
 
   useEffect(() => {
     setAdjText(override?.adjustment ? formatSignedInput(override.adjustment) : "");
-  }, [student.id, period]);
+    // Chỉ reset ô nhập khi đổi lớp/học sinh/kỳ để không cắt dấu "-" đang gõ.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.id, student.id, period]);
+
+  useEffect(() => {
+    if (modalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [modalOpen, onClose]);
 
   const isPackage = quote.mode === "session_package";
   const reason = override?.reason?.trim() ?? "";
   const adjustment = override?.adjustment ?? 0;
-  const note = settings.noteTemplate
-    .replaceAll("[Ten Hoc Sinh]", stripVietnamese(student.name))
-    .replaceAll("[Ma Lop]", classCode)
-    .replace(/\s+/g, " ")
-    .trim();
+  const note = resolveTransferNote(settings.noteTemplate, student.name, classCode);
+  const noteHasForbidden = containsForbiddenTuitionWord(note);
 
-  const accountReady = /^\d{6,19}$/.test(setup.bankAccount) && /^\d{6}$/.test(setup.bankBin);
-  const rawQrUrl = !setup.customQrUrl && accountReady ? vietQrUrl(quote.total, note, setup.bankBin, setup.bankAccount) : "";
-  const qrUrl = rawQrUrl && !rawQrUrl.includes("template=qr_only")
-    ? `${rawQrUrl}${rawQrUrl.includes("?") ? "&" : "?"}template=qr_only`
-    : rawQrUrl;
-  const activeQrUrl = setup.customQrUrl || qrUrl;
-
-  const bankName = bankByBin(setup.bankBin)?.name ?? "";
+  const cleanBin = (setup.bankBin ?? "").replace(/\D/g, "");
+  const cleanAccount = (setup.bankAccount ?? "").replace(/\D/g, "");
+  const qrMode: QrDisplayMode =
+    setup.qrMode === "hidden" || setup.qrMode === "upload" || setup.qrMode === "auto"
+      ? setup.qrMode
+      : setup.customQrUrl
+        ? "upload"
+        : "auto";
+  const accountReady = /^\d{6,19}$/.test(cleanAccount) && /^\d{6}$/.test(cleanBin);
+  const bankName = bankByBin(cleanBin)?.name ?? "";
   const accountHolder = (setup.bankAccountName ?? "").trim();
+  const hasBankText = Boolean(bankName || cleanAccount || accountHolder);
+
+  const qrUrl =
+    qrMode === "auto" && accountReady && displayAmount > 0
+      ? withQrOnlyTemplate(vietQrUrl(displayAmount, note, cleanBin, cleanAccount))
+      : "";
+  const activeQrUrl =
+    qrMode === "upload" ? setup.customQrUrl || "" : qrMode === "auto" ? qrUrl : "";
 
   const attendedDates = useMemo(
     () => (isPackage ? [] : extractAttendedDates(attendance, room.id, student.id, period)),
     [attendance, room.id, student.id, period, isPackage],
   );
   const compactChips = attendedDates.length > 6;
+  const maxVisibleChips = compactChips ? 9 : 6;
+  const visibleDates = attendedDates.slice(0, maxVisibleChips);
+  const hiddenDatesCount = Math.max(0, attendedDates.length - visibleDates.length);
 
-  const cleanRoomName = room.name.replace(/^lớp\s+/i, "").trim();
-  const displayTeacher = useMemo(() => resolveTeacherShortLabel(teacher), [teacher]);
+  const displayTeacher = useMemo(() => formatTeacherShortLabel(teacher), [teacher]);
+  const issuedDateLabel = formatPaidAt(new Date().toISOString());
 
   const headerTopLabel = displayTeacher
     ? `Lớp ${cleanRoomName} - ${displayTeacher}`
     : `Lớp ${cleanRoomName}`;
-  const footerOwnerLabel = displayTeacher || cleanRoomName;
+  const footerOwnerLabel = displayTeacher || `lớp ${cleanRoomName}`;
 
   const headerPillLabel = isPackage
     ? heading === room.name
       ? `Gói ${room.packageSize || quote.billable} buổi`
-      : `Lớp ${room.name} · Gói ${room.packageSize || quote.billable} buổi`
+      : `Lớp ${cleanRoomName} · Gói ${room.packageSize || quote.billable} buổi`
     : heading === room.name
       ? period
-      : `Lớp ${room.name} · ${period}`;
+      : `Lớp ${cleanRoomName} · ${period}`;
+
+  const showDetailedAttendanceLine =
+    !isPackage && (quote.present !== quote.billable || quote.absent > 0);
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-[#0F172A]/40">
+    <div
+      className="fixed inset-0 z-40 flex justify-end bg-[#0F172A]/40"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
       <div className="flex h-full w-full flex-col overflow-y-auto bg-[#F1F5F9] md:w-auto md:flex-row md:overflow-hidden">
         {/* Cột xem trước bên trái */}
         <div className="flex shrink-0 items-center justify-center p-4 md:h-full">
-          <PortraitStage cardRef={cardRef} frameRef={frameRef} scale={scale} baseWidth={440} baseHeight={680}>
-            <div className="flex w-full flex-1 flex-col justify-between" style={{ backgroundColor: theme.surface }}>
+          <PortraitStage
+            cardRef={cardRef}
+            frameRef={frameRef}
+            scale={scale}
+            baseWidth={440}
+            baseHeight={680}
+          >
+            <div
+              className="flex w-full flex-1 flex-col justify-between"
+              style={{ backgroundColor: theme.surface }}
+            >
               <div>
                 {/* Header bo sóng màu tùy chọn */}
                 <div className="relative overflow-hidden pt-4" style={{ background: theme.headerGrad }}>
@@ -836,8 +1163,15 @@ function SlipDrawer({
                     </span>
                   </div>
 
-                  <svg viewBox="0 0 440 16" preserveAspectRatio="none" className="relative z-10 mt-2 block h-[12px] w-full">
-                    <path d="M0,5 C120,16 320,-4 440,9 L440,16 L0,16 Z" fill={theme.surface} />
+                  <svg
+                    viewBox="0 0 440 16"
+                    preserveAspectRatio="none"
+                    className="relative z-10 mt-2 block h-[12px] w-full"
+                  >
+                    <path
+                      d="M0,5 C120,16 320,-4 440,9 L440,16 L0,16 Z"
+                      fill={theme.surface}
+                    />
                   </svg>
                 </div>
 
@@ -846,14 +1180,19 @@ function SlipDrawer({
                   className="mx-4 mt-2 rounded-2xl border bg-white px-4 py-2.5"
                   style={{ borderColor: theme.border }}
                 >
-                  <p className="text-[11px] font-bold tracking-wider text-[#334155] uppercase">Học sinh</p>
+                  <p className="text-[11px] font-bold tracking-wider text-[#334155] uppercase">
+                    Học sinh
+                  </p>
                   <p className="font-heading mt-0.5 line-clamp-2 break-words text-[20px] font-extrabold leading-snug text-[#0F172A]">
                     {student.name}
                   </p>
                 </div>
 
                 {/* 1. Bảng kê phép tính */}
-                <SectionDivider title={isPackage ? "Chi tiết gói học" : "Chi tiết buổi học"} theme={theme} />
+                <SectionDivider
+                  title={isPackage ? "Chi tiết gói học" : "Chi tiết buổi học"}
+                  theme={theme}
+                />
 
                 <div
                   className="mx-4 mt-1.5 rounded-2xl border bg-white px-4 py-2.5"
@@ -861,7 +1200,10 @@ function SlipDrawer({
                 >
                   {isPackage ? (
                     <dl className="text-[13px]">
-                      <Line label="Gói đăng ký" value={`Gói ${room.packageSize || quote.billable} buổi`} />
+                      <Line
+                        label="Gói đăng ký"
+                        value={`Gói ${room.packageSize || quote.billable} buổi`}
+                      />
                       <Line
                         label="Còn lại"
                         value={`${student.remainingSessions} buổi`}
@@ -879,10 +1221,18 @@ function SlipDrawer({
                   ) : (
                     <>
                       <dl className="text-[13px]">
-                        <Line label="Đi học" value={`${quote.billable} buổi`} />
+                        {showDetailedAttendanceLine ? (
+                          <>
+                            <Line label="Đi học" value={`${quote.present} buổi`} />
+                            {quote.absent > 0 ? (
+                              <Line label="Nghỉ" value={`${quote.absent} buổi`} />
+                            ) : null}
+                          </>
+                        ) : null}
+                        <Line label="Số buổi tính phí" value={`${quote.billable} buổi`} />
                         <Line
                           label="Đơn giá"
-                          value={`${formatVnd(settings.feePerSession)}/buổi`}
+                          value={`${formatVnd(effectiveFee)}/buổi`}
                           isLast={adjustment === 0}
                         />
                         {adjustment !== 0 ? (
@@ -897,13 +1247,15 @@ function SlipDrawer({
 
                       {showDates && attendedDates.length > 0 ? (
                         <div className="mt-2 border-t border-[#E2E8F0] pt-2">
-                          <p className="text-[11px] font-bold text-[#334155]">Ngày đi học:</p>
+                          <p className="text-[11px] font-bold text-[#334155]">
+                            Ngày đi học ({attendedDates.length} buổi):
+                          </p>
                           <div
-                            className={`mt-1 flex max-h-[42px] flex-wrap overflow-hidden ${
+                            className={`mt-1 flex flex-wrap ${
                               compactChips ? "gap-1" : "gap-1.5"
                             }`}
                           >
-                            {attendedDates.map((d) => (
+                            {visibleDates.map((d) => (
                               <span
                                 key={d}
                                 style={{
@@ -920,6 +1272,18 @@ function SlipDrawer({
                                 {d}
                               </span>
                             ))}
+                            {hiddenDatesCount > 0 ? (
+                              <span
+                                style={{
+                                  backgroundColor: theme.chipBg,
+                                  borderColor: theme.chipBorder,
+                                  color: theme.chipText,
+                                }}
+                                className="rounded border px-1.5 py-[1px] text-[9.5px] font-extrabold leading-tight tabular-nums"
+                              >
+                                +{hiddenDatesCount} buổi
+                              </span>
+                            ) : null}
                           </div>
                         </div>
                       ) : null}
@@ -942,84 +1306,135 @@ function SlipDrawer({
                     className="font-heading mt-0.5 text-[26px] font-extrabold leading-none tracking-tight tabular-nums"
                     style={{ textShadow: "0 1px 2px rgba(15, 23, 42, 0.25)" }}
                   >
-                    {formatVnd(quote.total)}
+                    {formatVnd(displayAmount)}
                   </p>
                 </div>
                 <p className="mt-1 px-4 text-center text-[11px] font-semibold italic text-[#1E293B]">
-                  (Bằng chữ: {vndToWords(quote.total)})
+                  (Bằng chữ: {vndToWords(displayAmount)})
                 </p>
 
                 {/* 3. Khối mã QR thanh toán */}
-                <div
-                  className="mx-4 mt-2.5 rounded-2xl border-[1.5px] border-dashed bg-white p-3"
-                  style={{ borderColor: theme.qrBorder }}
-                >
-                  {activeQrUrl ? (
-                    <>
-                      <div className="flex items-center gap-3">
-                        <div
-                          className="flex h-[224px] w-[224px] shrink-0 items-center justify-center rounded-xl border bg-white p-1"
-                          style={{ borderColor: theme.qrBoxBorder }}
-                        >
-                          <img
-                            src={activeQrUrl}
-                            alt="Mã QR chuyển khoản"
-                            className="h-full w-full object-contain"
-                          />
-                        </div>
-
-                        <div className="min-w-0 flex-1 space-y-2 text-[11.5px]">
+                {qrMode === "hidden" && !hasBankText ? null : (
+                  <div
+                    className="mx-4 mt-2.5 rounded-2xl border-[1.5px] border-dashed bg-white p-3"
+                    style={{ borderColor: theme.qrBorder }}
+                  >
+                    {qrMode === "hidden" ? (
+                      <>
+                        <div className="space-y-1.5 text-[11.5px]">
                           <p
                             className="text-[10.5px] font-extrabold tracking-wider uppercase"
                             style={{ color: theme.accentText }}
                           >
-                            Mã thanh toán
+                            Thông tin chuyển khoản
                           </p>
                           {bankName ? (
-                            <div>
-                              <p className="text-[10px] font-semibold text-[#475569]">Ngân hàng</p>
-                              <p className="truncate font-extrabold text-[#0F172A]">{bankName}</p>
-                            </div>
+                            <p className="font-bold text-[#0F172A]">Ngân hàng: {bankName}</p>
                           ) : null}
-                          {setup.bankAccount ? (
-                            <div>
-                              <p className="text-[10px] font-semibold text-[#475569]">Số tài khoản</p>
-                              <p className="font-heading text-[13.5px] font-extrabold tracking-wide text-[#0F172A] tabular-nums">
-                                {setup.bankAccount}
-                              </p>
-                            </div>
+                          {cleanAccount ? (
+                            <p className="font-heading text-[13px] font-extrabold text-[#0F172A] tabular-nums">
+                              STK: {cleanAccount}
+                            </p>
                           ) : null}
                           {accountHolder ? (
+                            <p className="font-bold text-[#0F172A] uppercase">
+                              Chủ TK: {accountHolder}
+                            </p>
+                          ) : null}
+                          {note ? (
+                            <p className="font-bold" style={{ color: theme.accentText }}>
+                              Nội dung CK: {note}
+                            </p>
+                          ) : null}
+                        </div>
+                        <p className="mt-2 border-t border-[#E2E8F0] pt-1.5 text-center text-[11px] font-semibold text-[#1E293B]">
+                          Cảm ơn quý phụ huynh đã tin tưởng và đồng hành cùng lớp
+                        </p>
+                      </>
+                    ) : displayAmount <= 0 ? (
+                      <p className="py-4 text-center text-[12.5px] font-semibold text-[#15803D]">
+                        Không phát sinh số tiền cần thanh toán trong kỳ này.
+                      </p>
+                    ) : activeQrUrl ? (
+                      <>
+                        <div className="flex items-center gap-3">
+                          <div
+                            className="flex h-[196px] w-[196px] shrink-0 items-center justify-center rounded-xl border bg-white p-1"
+                            style={{ borderColor: theme.qrBoxBorder }}
+                          >
+                            <img
+                              src={activeQrUrl}
+                              alt="Mã QR chuyển khoản"
+                              className="h-full w-full object-contain"
+                            />
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-1.5 text-[11.5px]">
+                            <p
+                              className="text-[10.5px] font-extrabold tracking-wider uppercase"
+                              style={{ color: theme.accentText }}
+                            >
+                              Mã thanh toán
+                            </p>
+                            {bankName ? (
+                              <div>
+                                <p className="text-[10px] font-semibold text-[#475569]">
+                                  Ngân hàng
+                                </p>
+                                <p className="truncate font-extrabold text-[#0F172A]">{bankName}</p>
+                              </div>
+                            ) : null}
+                            {cleanAccount ? (
+                              <div>
+                                <p className="text-[10px] font-semibold text-[#475569]">
+                                  Số tài khoản
+                                </p>
+                                <p className="font-heading text-[13px] font-extrabold tracking-wide text-[#0F172A] tabular-nums">
+                                  {cleanAccount}
+                                </p>
+                              </div>
+                            ) : null}
+                            {accountHolder ? (
+                              <div>
+                                <p className="text-[10px] font-semibold text-[#475569]">
+                                  Chủ tài khoản
+                                </p>
+                                <p className="break-words text-[12px] font-extrabold leading-tight text-[#0F172A] uppercase">
+                                  {accountHolder}
+                                </p>
+                              </div>
+                            ) : null}
                             <div>
-                              <p className="text-[10px] font-semibold text-[#475569]">Chủ tài khoản</p>
-                              <p className="break-words text-[12px] font-extrabold leading-tight text-[#0F172A] uppercase">
-                                {accountHolder}
+                              <p className="text-[10px] font-semibold text-[#475569]">
+                                Nội dung CK
+                              </p>
+                              <p
+                                className="break-words text-[12px] font-extrabold leading-tight"
+                                style={{ color: theme.accentText }}
+                              >
+                                {note}
                               </p>
                             </div>
-                          ) : null}
-                          <div>
-                            <p className="text-[10px] font-semibold text-[#475569]">Nội dung CK</p>
-                            <p className="break-words text-[12px] font-extrabold leading-tight" style={{ color: theme.accentText }}>
-                              {note}
-                            </p>
                           </div>
                         </div>
-                      </div>
 
-                      <p className="mt-2.5 border-t border-[#E2E8F0] pt-1.5 text-center text-[11px] font-semibold text-[#1E293B]">
-                        Cảm ơn quý phụ huynh đã tin tưởng và đồng hành cùng lớp
-                      </p>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onOpenSettings}
-                      className="w-full cursor-pointer rounded-xl border border-[#2563EB] py-3 text-center text-[12.5px] font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
-                    >
-                      Chưa có số tài khoản. Mở cài đặt học phí &amp; QR
-                    </button>
-                  )}
-                </div>
+                        <p className="mt-2 border-t border-[#E2E8F0] pt-1.5 text-center text-[11px] font-semibold text-[#1E293B]">
+                          Cảm ơn quý phụ huynh đã tin tưởng và đồng hành cùng lớp
+                        </p>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="w-full cursor-pointer rounded-xl border border-[#2563EB] py-3 text-center text-[12.5px] font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+                      >
+                        {qrMode === "upload"
+                          ? "Chưa có ảnh QR cá nhân. Mở cài đặt học phí & QR"
+                          : "Chưa chọn ngân hàng hoặc số tài khoản. Mở cài đặt học phí & QR"}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Chân phiếu watermark đơn sắc 2 dòng + ngày lập phiếu */}
@@ -1033,12 +1448,16 @@ function SlipDrawer({
                     <p className="truncate text-[11px] font-bold text-[#0F172A]">
                       Hệ thống quản lý lớp học của {footerOwnerLabel}
                     </p>
-                    <p className="text-[10.5px] font-semibold text-[#334155]">Vận hành bởi NextClass</p>
+                    <p className="text-[10.5px] font-semibold text-[#334155]">
+                      Vận hành bởi NextClass
+                    </p>
                   </div>
                 </div>
                 <div className="shrink-0 text-right leading-snug">
                   <p className="text-[10.5px] font-semibold text-[#334155]">Ngày lập phiếu</p>
-                  <p className="text-[11px] font-bold text-[#0F172A] tabular-nums">{formatPaidAt(new Date().toISOString())}</p>
+                  <p className="text-[11px] font-bold text-[#0F172A] tabular-nums">
+                    {issuedDateLabel}
+                  </p>
                 </div>
               </footer>
             </div>
@@ -1049,7 +1468,9 @@ function SlipDrawer({
         <aside className="w-full shrink-0 border-t border-[#E2E8F0] bg-white p-4 md:h-full md:w-72 md:overflow-y-auto md:border-t-0 md:border-l">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <p className="font-heading truncate text-base font-bold text-[#0F172A]">{student.name}</p>
+              <p className="font-heading truncate text-base font-bold text-[#0F172A]">
+                {student.name}
+              </p>
               <p className="text-xs text-[#64748B]">
                 {period} · {positionLabel}
               </p>
@@ -1086,7 +1507,7 @@ function SlipDrawer({
             </button>
           </div>
 
-          {/* Bảng màu tùy chọn phiếu */}
+          {/* Bảng màu tùy chọn phiếu (5 màu) */}
           <div className="mt-4">
             <p className="text-xs font-medium text-[#475569]">Màu sắc phiếu</p>
             <div className="mt-1.5 flex items-center gap-2">
@@ -1111,15 +1532,26 @@ function SlipDrawer({
             </div>
           </div>
 
+          {paid ? (
+            <p className="mt-4 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3 py-2 text-xs text-[#166534]">
+              Đã khóa số tiền đã thu ({formatVnd(displayAmount)}). Chuyển về <strong>Chưa thu</strong> nếu muốn chỉnh lại.
+            </p>
+          ) : null}
+
           <label className="mt-4 block text-xs font-medium text-[#475569]">
             Điều chỉnh (+/- VNĐ)
             <input
               value={adjText}
+              disabled={paid}
               placeholder="0 (VD: -100.000)"
               onChange={(event) => {
                 const raw = event.target.value;
                 const trimmed = raw.trim();
-                const sign = trimmed.startsWith("-") ? "-" : trimmed.startsWith("+") ? "+" : "";
+                const sign = /^[-−–]/.test(trimmed)
+                  ? "-"
+                  : trimmed.startsWith("+")
+                    ? "+"
+                    : "";
                 const digits = raw.replace(/\D/g, "");
                 const formatted = digits
                   ? `${sign}${new Intl.NumberFormat("vi-VN").format(Number(digits))}`
@@ -1127,7 +1559,7 @@ function SlipDrawer({
                 setAdjText(formatted);
                 onOverride({ adjustment: parseSignedVnd(formatted) });
               }}
-              className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm tabular-nums"
+              className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm tabular-nums disabled:cursor-not-allowed disabled:bg-[#F8FAFC] disabled:text-[#94A3B8]"
             />
           </label>
 
@@ -1135,11 +1567,18 @@ function SlipDrawer({
             Lý do điều chỉnh
             <input
               value={override?.reason ?? ""}
+              disabled={paid}
               placeholder="Giảm 1 buổi anh em ruột"
               onChange={(event) => onOverride({ reason: event.target.value })}
-              className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm"
+              className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] px-3 text-sm disabled:cursor-not-allowed disabled:bg-[#F8FAFC] disabled:text-[#94A3B8]"
             />
           </label>
+
+          {noteHasForbidden ? (
+            <p className="mt-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]">
+              Mẫu nội dung CK đang chứa chữ &quot;Học phí&quot;. Hãy sửa trong Cài đặt học phí &amp; QR.
+            </p>
+          ) : null}
 
           {!isPackage ? (
             <label className="mt-3 flex cursor-pointer items-center justify-between rounded-xl border border-[#E2E8F0] px-3 py-2.5 text-xs font-semibold text-[#334155]">
@@ -1154,7 +1593,11 @@ function SlipDrawer({
           ) : null}
 
           <div className="mt-4 [&_button]:cursor-pointer">
-            <CardExportActions cardRef={cardRef} fileName={`Phieu-hoc-phi-${fileSlug(student.name)}.png`} onCopied={onCopied} />
+            <CardExportActions
+              cardRef={cardRef}
+              fileName={`Phieu-hoc-phi-${fileSlug(student.name)}.png`}
+              onCopied={onCopied}
+            />
           </div>
         </aside>
       </div>
@@ -1166,7 +1609,10 @@ function SectionDivider({ title, theme }: { title: string; theme: SlipTheme }) {
   return (
     <div className="mx-4 mt-2 flex items-center justify-center gap-2">
       <span className="h-px w-6" style={{ backgroundColor: theme.dividerLine }} />
-      <span className="text-[10.5px] font-extrabold tracking-[0.14em] uppercase" style={{ color: theme.accentText }}>
+      <span
+        className="text-[10.5px] font-extrabold tracking-[0.14em] uppercase"
+        style={{ color: theme.accentText }}
+      >
         {title}
       </span>
       <span className="h-px w-6" style={{ backgroundColor: theme.dividerLine }} />
@@ -1176,7 +1622,10 @@ function SectionDivider({ title, theme }: { title: string; theme: SlipTheme }) {
 
 function DotGrid({ className }: { className: string }) {
   return (
-    <div aria-hidden="true" className={`pointer-events-none absolute grid grid-cols-3 gap-[3px] opacity-35 ${className}`}>
+    <div
+      aria-hidden="true"
+      className={`pointer-events-none absolute grid grid-cols-3 gap-[3px] opacity-35 ${className}`}
+    >
       {Array.from({ length: 9 }).map((_, idx) => (
         <span key={idx} className="h-[3px] w-[3px] rounded-full bg-white" />
       ))}
@@ -1202,7 +1651,9 @@ function Line({
       }`}
     >
       <dt className="min-w-0 truncate font-semibold text-[#1E293B]">{label}</dt>
-      <dd className={`shrink-0 text-right font-heading font-extrabold tabular-nums ${valueTone}`}>{value}</dd>
+      <dd className={`shrink-0 text-right font-heading font-extrabold tabular-nums ${valueTone}`}>
+        {value}
+      </dd>
     </div>
   );
 }
@@ -1223,21 +1674,14 @@ function extractAttendedDates(
     }
   }
 
-  const prefix = `${classId}:${studentId}:`;
-  const dates: string[] = [];
-  for (const [key, status] of Object.entries(attendance)) {
-    if (!key.startsWith(prefix)) continue;
-    if (status !== "present") continue;
-    const iso = key.slice(prefix.length);
-    if (yearPrefix && !iso.startsWith(yearPrefix)) continue;
-    const [, month, day] = iso.split("-");
-    if (day && month) dates.push(`${day}/${month}`);
-  }
-  return dates.sort((a, b) => {
-    const [d1, m1] = a.split("/").map(Number);
-    const [d2, m2] = b.split("/").map(Number);
-    return m1 !== m2 ? m1 - m2 : d1 - d2;
-  });
+  return sessionMarks(attendance, classId, studentId)
+    .filter((item) => item.status === "present")
+    .filter((item) => !yearPrefix || item.date.startsWith(yearPrefix))
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map((item) => {
+      const [, month, day] = item.date.split("-");
+      return `${day}/${month}`;
+    });
 }
 
 const DIGITS = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"];
@@ -1295,7 +1739,8 @@ function vndToWords(amount: number) {
 }
 
 function formatFeeInput(value: number) {
-  return value ? new Intl.NumberFormat("vi-VN").format(value) : "";
+  if (!Number.isFinite(value) || value < 0) return "";
+  return value === 0 ? "0" : new Intl.NumberFormat("vi-VN").format(value);
 }
 
 function formatSignedInput(value: number) {
@@ -1309,31 +1754,90 @@ function formatSignedVnd(value: number) {
 }
 
 function parseSignedVnd(raw: string) {
-  const negative = raw.trim().startsWith("-");
+  const negative = /^[-−–]/.test(raw.trim());
   const amount = Number(raw.replace(/\D/g, "")) || 0;
-  return negative ? -amount : amount;
+  return negative && amount > 0 ? -amount : amount;
 }
 
 function formatPaidAt(iso: string) {
   const date = new Date(iso);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()}`;
+  if (!Number.isFinite(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: VIETNAM_TZ,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(date);
+  const day = parts.find((part) => part.type === "day")?.value ?? "";
+  const month = parts.find((part) => part.type === "month")?.value ?? "";
+  const year = parts.find((part) => part.type === "year")?.value ?? "";
+  return `${day}/${month}/${year}`;
 }
 
-function downloadLedger(period: string, rows: { student: DemoStudent; quote: Quote; override?: StudentFeeOverride; paid: boolean; record?: PaymentRecord }[]) {
-  const header = ["Họ tên", "SĐT", "Kỳ", "Tổng buổi", "Nghỉ", "Số buổi tính phí", "Điều chỉnh", "Số tiền", "Trạng thái", "Ngày thu"];
+function safeFileToken(raw: string): string {
+  return fileSlug(raw)
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+function downloadLedger(
+  roomName: string,
+  period: string,
+  rows: {
+    student: DemoStudent;
+    quote: Quote;
+    override?: StudentFeeOverride;
+    paid: boolean;
+    displayAmount: number;
+    record?: PaymentRecord;
+  }[],
+) {
+  const header = [
+    "Họ tên",
+    "SĐT",
+    "Kỳ",
+    "Tổng buổi",
+    "Đi học",
+    "Nghỉ",
+    "Số buổi tính phí",
+    "Điều chỉnh",
+    "Lý do điều chỉnh",
+    "Số tiền",
+    "Trạng thái",
+    "Ngày thu",
+  ];
   const lines = rows.map((row) =>
-    [row.student.name, row.student.phone, period, row.quote.periodCount, row.quote.absent, row.quote.billable, row.override?.adjustment ?? 0, row.quote.total, row.paid ? "Đã thu" : "Chưa thu", row.record?.paidAt ? formatPaidAt(row.record.paidAt) : ""]
+    [
+      row.student.name,
+      row.student.phone,
+      period,
+      row.quote.periodCount,
+      row.quote.present,
+      row.quote.absent,
+      row.quote.billable,
+      row.override?.adjustment ?? 0,
+      row.override?.reason ?? "",
+      row.displayAmount,
+      row.paid ? "Đã thu" : "Chưa thu",
+      row.record?.paidAt ? formatPaidAt(row.record.paidAt) : "",
+    ]
       .map((cell) => `"${String(cell).replaceAll('"', '""')}"`)
       .join(","),
   );
-  const blob = new Blob([`\uFEFF${header.join(",")}\n${lines.join("\n")}`], { type: "text/csv;charset=utf-8" });
+  const blob = new Blob([`\uFEFF${header.join(",")}\n${lines.join("\n")}`], {
+    type: "text/csv;charset=utf-8",
+  });
   const url = URL.createObjectURL(blob);
+  const safeRoom = safeFileToken(roomName) || "lop";
+  const safePeriod = safeFileToken(period) || "ky-hoc-phi";
   const link = document.createElement("a");
   link.href = url;
-  link.download = `doi-soat-${period.replace(/\s+/g, "-")}.csv`;
+  link.download = `doi-soat-${safeRoom}-${safePeriod}.csv`;
+  document.body.appendChild(link);
   link.click();
-  URL.revokeObjectURL(url);
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function normalizeQrFile(file: File): Promise<string> {
@@ -1341,23 +1845,31 @@ function normalizeQrFile(file: File): Promise<string> {
     const objectUrl = URL.createObjectURL(file);
     const image = new Image();
     image.onload = () => {
-      const size = 400;
-      const canvas = document.createElement("canvas");
-      canvas.width = size;
-      canvas.height = size;
-      const context = canvas.getContext("2d");
-      if (!context) {
+      try {
+        if (!image.width || !image.height) {
+          reject(new Error("Kích thước ảnh QR không hợp lệ"));
+          return;
+        }
+        const size = 360;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const context = canvas.getContext("2d");
+        if (!context) {
+          reject(new Error("Không tạo được ảnh QR"));
+          return;
+        }
+        context.fillStyle = "#FFFFFF";
+        context.fillRect(0, 0, size, size);
+        const scale = Math.min(size / image.width, size / image.height);
+        const w = image.width * scale;
+        const h = image.height * scale;
+        context.imageSmoothingEnabled = false;
+        context.drawImage(image, (size - w) / 2, (size - h) / 2, w, h);
+        resolve(canvas.toDataURL("image/png"));
+      } finally {
         URL.revokeObjectURL(objectUrl);
-        reject(new Error("Không tạo được ảnh QR"));
-        return;
       }
-      context.fillStyle = "#FFFFFF";
-      context.fillRect(0, 0, size, size);
-      const scale = Math.min(size / image.width, size / image.height);
-      context.imageSmoothingEnabled = false;
-      context.drawImage(image, (size - width(image, scale)) / 2, (size - height(image, scale)) / 2, width(image, scale), height(image, scale));
-      URL.revokeObjectURL(objectUrl);
-      resolve(canvas.toDataURL("image/png"));
     };
     image.onerror = () => {
       URL.revokeObjectURL(objectUrl);
@@ -1365,11 +1877,4 @@ function normalizeQrFile(file: File): Promise<string> {
     };
     image.src = objectUrl;
   });
-}
-
-function width(image: HTMLImageElement, scale: number) {
-  return image.width * scale;
-}
-function height(image: HTMLImageElement, scale: number) {
-  return image.height * scale;
 }

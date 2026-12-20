@@ -1,7 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { classes as sampleClasses, exam as samplePaper, mockAttemptsFor, studentsIn, type DemoAttempt, type DemoStudent } from "@/data/mockDemoData";
+import {
+  classes as sampleClasses,
+  exam as samplePaper,
+  mockAttemptsFor,
+  studentsIn,
+  type DemoAttempt,
+  type DemoStudent,
+} from "@/data/mockDemoData";
 import { normalizeStatus, type AttendanceBase, type BillingMode, type TodayStatus } from "@/lib/billing";
 import { detectHonorific, type Honorific } from "@/lib/honorific";
 import type { Choice } from "@/lib/grading";
@@ -48,8 +55,8 @@ export type StoredExam = {
   title: string;
   date: string;
   part1Point?: number;
-part2Point?: number;
-part3Point?: number;
+  part2Point?: number;
+  part3Point?: number;
   part1: Choice[];
   part2: [boolean, boolean, boolean, boolean][];
   part3: string[];
@@ -62,18 +69,25 @@ part3Point?: number;
   essay?: unknown;
 };
 
+const VIETNAM_TZ = "Asia/Ho_Chi_Minh";
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const KEY = "nextclass-workspace-v2";
+const EVENT = "nextclass-class";
+const SYNC_DEBOUNCE_MS = 450;
+
 export function examSlug(exam: { id: string; slug?: string }) {
   const raw = (exam.slug || exam.id).toLowerCase().replace(/[^a-z0-9]/g, "");
   return raw.slice(0, 24) || "bai";
 }
 
+// Lưu ý: hạn dùng thử thực tế cần khóa phía server qua cột trial_ends_at khi mở bán.
 export function trialDaysLeft(profile: WorkspaceProfile | null, now = Date.now()) {
   if (!profile) return 30;
-  const started = profile.trialStartedAt ? new Date(profile.trialStartedAt).getTime() : now;
+  const parsed = profile.trialStartedAt ? new Date(profile.trialStartedAt).getTime() : Number.NaN;
+  const started = Number.isFinite(parsed) ? parsed : now;
   const left = Math.ceil((started + 30 * 24 * 60 * 60 * 1000 - now) / (24 * 60 * 60 * 1000));
   return Math.max(0, Math.min(30, left));
 }
-
 
 export function hasYearPlan(profile: WorkspaceProfile | null) {
   const tier = profile?.planTier;
@@ -107,7 +121,61 @@ export type PaymentRecord = {
   paidHistory?: string[];
 };
 
-export const BILLING_PERIODS = ["Tháng 12/2026", "Tháng 11/2026", "Tháng 10/2026"] as const;
+function sanitizeCount(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+}
+
+function sanitizeAmount(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+}
+
+function randomToken(length = 6): string {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(length);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => (b % 36).toString(36)).join("");
+  }
+  return Math.random().toString(36).slice(2, 2 + length).padEnd(length, "0");
+}
+
+function createLocalId(prefix: string, index = 0): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}-${index}`;
+  }
+  return `${prefix}-${Date.now().toString(36)}-${randomToken(6)}-${index}`;
+}
+
+export function localISODate(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: VIETNAM_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const year = parts.find((part) => part.type === "year")?.value ?? "";
+  const month = parts.find((part) => part.type === "month")?.value ?? "";
+  const day = parts.find((part) => part.type === "day")?.value ?? "";
+  return `${year}-${month}-${day}`;
+}
+
+function getVietnamYearMonth(date = new Date()): { year: number; month: number } {
+  const [yearStr, monthStr] = localISODate(date).split("-");
+  return { year: Number(yearStr), month: Number(monthStr) };
+}
+
+function buildBillingPeriods(count = 3, baseDate = new Date()): string[] {
+  const { year, month } = getVietnamYearMonth(baseDate);
+  const periods: string[] = [];
+  for (let offset = 0; offset < count; offset += 1) {
+    const totalMonths = year * 12 + (month - 1) - offset;
+    const targetYear = Math.floor(totalMonths / 12);
+    const targetMonth = (totalMonths % 12) + 1;
+    periods.push(`Tháng ${String(targetMonth).padStart(2, "0")}/${targetYear}`);
+  }
+  return periods;
+}
+
+export const BILLING_PERIODS: readonly string[] = buildBillingPeriods(3);
 
 export type QrDisplayMode = "auto" | "upload" | "hidden";
 
@@ -128,6 +196,7 @@ export type StudentFeeOverride = {
 export type PaymentSetup = {
   bankBin: string;
   bankAccount: string;
+  bankAccountName?: string;
   customQrUrl: string | null;
   qrMode: QrDisplayMode;
   classes: Record<string, ClassSlipSettings>;
@@ -139,8 +208,9 @@ const LEGACY_CARD_TITLE = "THÔNG BÁO CHUYÊN CẦN & CHI PHÍ";
 export const DEFAULT_NOTE_TEMPLATE = "[Ten Hoc Sinh] [Ma Lop]";
 
 export const DEFAULT_PAYMENT_SETUP: PaymentSetup = {
-  bankBin: "970422",
-  bankAccount: "0987654321",
+  bankBin: "",
+  bankAccount: "",
+  bankAccountName: "",
   customQrUrl: null,
   qrMode: "auto",
   classes: {},
@@ -149,8 +219,12 @@ export const DEFAULT_PAYMENT_SETUP: PaymentSetup = {
 
 export function classSlipSettings(setup: PaymentSetup, classId: string, fallbackFee: number): ClassSlipSettings {
   const saved = setup.classes[classId];
+  const feePerSession =
+    typeof saved?.feePerSession === "number" && Number.isFinite(saved.feePerSession)
+      ? Math.max(0, saved.feePerSession)
+      : fallbackFee;
   return {
-    feePerSession: saved?.feePerSession ?? fallbackFee,
+    feePerSession,
     periodSessions: saved?.periodSessions ?? null,
     cardTitle: !saved?.cardTitle || saved.cardTitle === LEGACY_CARD_TITLE ? DEFAULT_CARD_TITLE : saved.cardTitle,
     footerNote: saved?.footerNote ?? "",
@@ -171,10 +245,10 @@ type RoomState = {
   paymentSetup: PaymentSetup;
 };
 
-export function localISODate(date = new Date()) {
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 10);
-}
+type SyncEventDetail = {
+  sourceId?: string;
+  state: RoomState;
+};
 
 export function attendanceKey(classId: string, studentId: string, date: string) {
   return `${classId}:${studentId}:${date}`;
@@ -190,7 +264,7 @@ export function sessionMarks(
     .filter(([key]) => key.startsWith(prefix))
     .map(([key, status]) => ({ date: key.slice(prefix.length), status: normalizeStatus(status) }))
     .filter((item): item is { date: string; status: TodayStatus } => Boolean(item.status))
-    .filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date))
+    .filter((item) => ISO_DATE_RE.test(item.date))
     .sort((a, b) => b.date.localeCompare(a.date));
 }
 
@@ -200,11 +274,9 @@ export function readStatus(
   studentId: string,
   date: string,
 ): TodayStatus | undefined {
-  return normalizeStatus(attendance[attendanceKey(classId, studentId, date)] ?? attendance[`${classId}:${studentId}`]);
+  if (!ISO_DATE_RE.test(date)) return undefined;
+  return normalizeStatus(attendance[attendanceKey(classId, studentId, date)]);
 }
-
-const KEY = "nextclass-workspace-v2";
-const EVENT = "nextclass-class";
 
 export function paymentId(classId: string, studentId: string, billingPeriod: string) {
   const match = billingPeriod.match(/(\d{1,2})\/(\d{4})/);
@@ -212,11 +284,23 @@ export function paymentId(classId: string, studentId: string, billingPeriod: str
   return `${classId}:${studentId}:${slug}`;
 }
 
+function periodPaidAt(label: string, isCurrent: boolean): string {
+  const match = label.match(/(\d{1,2})\/(\d{4})/);
+  if (!match) return new Date().toISOString();
+  const month = match[1].padStart(2, "0");
+  const year = match[2];
+  if (isCurrent) return `${year}-${month}-02T18:15:00+07:00`;
+  const lastDay = new Date(Number(year), Number(month), 0).getDate();
+  const day = String(Math.min(28, lastDay)).padStart(2, "0");
+  return `${year}-${month}-${day}T19:40:00+07:00`;
+}
+
 function seedPayments(): PaymentRecord[] {
+  const [currentLabel, prevLabel, olderLabel] = buildBillingPeriods(3);
   const periods = [
-    { label: "Tháng 10/2026", paidAt: "2026-10-31T19:40:00+07:00", open: "paid" as const },
-    { label: "Tháng 11/2026", paidAt: "2026-11-28T20:10:00+07:00", open: "paid" as const },
-    { label: "Tháng 12/2026", paidAt: "2026-12-02T18:15:00+07:00", open: "current" as const },
+    { label: olderLabel, paidAt: periodPaidAt(olderLabel, false), open: "paid" as const },
+    { label: prevLabel, paidAt: periodPaidAt(prevLabel, false), open: "paid" as const },
+    { label: currentLabel, paidAt: periodPaidAt(currentLabel, true), open: "current" as const },
   ];
   return sampleClasses.flatMap((room) =>
     studentsIn(room.id).flatMap((student, index) =>
@@ -227,14 +311,14 @@ function seedPayments(): PaymentRecord[] {
           if (index <= 1) status = "paid";
           else if (index <= 4) status = "sent";
           else status = "unsent";
-        } else if (period.label.startsWith("Tháng 11") && index >= 10) {
+        } else if (period.label === prevLabel && index >= 10) {
           status = "sent";
         }
         const paid = status === "paid";
         const note =
-          paid && student.id === "s1" && period.label.startsWith("Tháng 10")
+          paid && student.id === "s1" && period.label === olderLabel
             ? "Mẹ bé Khang CK"
-            : paid && student.id === "s2" && period.label.startsWith("Tháng 11")
+            : paid && student.id === "s2" && period.label === prevLabel
               ? "Bố đưa tiền mặt cuối buổi"
               : "";
         return {
@@ -266,7 +350,7 @@ export function emptyRoom(): RoomState {
     attempts: [],
     exams: [],
     payments: [],
-    paymentSetup: { ...DEFAULT_PAYMENT_SETUP, bankBin: "", bankAccount: "", customQrUrl: null },
+    paymentSetup: { ...DEFAULT_PAYMENT_SETUP, classes: {}, overrides: {} },
   };
 }
 
@@ -281,23 +365,20 @@ const SAMPLE_SESSIONS: Record<string, ClassSession[]> = {
   ],
 };
 
-function isoDate(date: Date) {
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 10);
-}
-
 function sampleAttendance(classId: string, student: DemoStudent, weekdays: number[]) {
   const marks: TodayStatus[] = [
     ...Array.from({ length: student.attended }, () => "present" as const),
     ...Array.from({ length: student.absent }, () => "absent" as const),
   ];
   const attendance: Record<string, TodayStatus> = {};
-  const cursor = new Date(2026, 10, 30, 12);
+  const { year, month } = getVietnamYearMonth();
+  const cursor = new Date(year, month - 1, 0, 12);
+  const minYear = year - 1;
   let index = marks.length - 1;
-  while (index >= 0 && cursor.getFullYear() >= 2026) {
+  while (index >= 0 && cursor.getFullYear() >= minYear) {
     const weekday = cursor.getDay() === 0 ? 7 : cursor.getDay();
     if (weekdays.includes(weekday)) {
-      attendance[attendanceKey(classId, student.id, isoDate(cursor))] = marks[index];
+      attendance[attendanceKey(classId, student.id, localISODate(cursor))] = marks[index];
       index -= 1;
     }
     cursor.setDate(cursor.getDate() - 1);
@@ -306,18 +387,38 @@ function sampleAttendance(classId: string, student: DemoStudent, weekdays: numbe
 }
 
 function sampleExams(classId: string): StoredExam[] {
+  const { year, month } = getVietnamYearMonth();
+  const currentExamDate = `${year}-${String(month).padStart(2, "0")}-01`;
+  const prevTotalMonths = year * 12 + (month - 1) - 1;
+  const prevExamDate = `${Math.floor(prevTotalMonths / 12)}-${String((prevTotalMonths % 12) + 1).padStart(2, "0")}-15`;
+
   const key = {
     part1: samplePaper.part1.map((question) => question.answer),
     part2: samplePaper.part2.map((question) => [...question.answers] as [boolean, boolean, boolean, boolean]),
     part3: samplePaper.part3.map((question) => question.answer),
   };
+
   return [
-    { id: `${classId}:ks01`, slug: `${classId}ks01`, classId, title: "Đề khảo sát Hàm số & Đạo hàm - Số 01", date: "2026-12-01", ...key },
-    { id: `${classId}:gk1`, slug: `${classId}gk1`, classId, title: "Đề giữa kỳ I - Hàm số", date: "2026-11-15", ...key },
+    normalizeExam({
+      id: `${classId}:ks01`,
+      slug: examSlug({ id: `${classId}ks01${randomToken(6)}` }),
+      classId,
+      title: "Đề khảo sát Hàm số & Đạo hàm - Số 01",
+      date: currentExamDate,
+      ...key,
+    }),
+    normalizeExam({
+      id: `${classId}:gk1`,
+      slug: examSlug({ id: `${classId}gk1${randomToken(6)}` }),
+      classId,
+      title: "Đề giữa kỳ I - Hàm số",
+      date: prevExamDate,
+      ...key,
+    }),
   ];
 }
 
-export function sampleRoom(profile: WorkspaceProfile | null): RoomState {
+export function sampleRoom(profile: WorkspaceProfile | null, currentPaymentSetup?: PaymentSetup): RoomState {
   const classes: ClassRoom[] = sampleClasses.map((item) => ({
     id: item.id,
     name: item.name,
@@ -328,13 +429,24 @@ export function sampleRoom(profile: WorkspaceProfile | null): RoomState {
     packageSize: item.packageSize,
     billingMode: "postpaid",
   }));
-  const students = classes.flatMap((item) => studentsIn(item.id).map((student) => ({ ...student, classId: item.id, note: "" })));
+  const students = classes.flatMap((item) =>
+    studentsIn(item.id).map((student) => ({ ...student, classId: item.id, note: "" })),
+  );
   const attendance = students.reduce<Record<string, TodayStatus>>((all, student) => {
     const weekdays = classes.find((item) => item.id === student.classId)?.sessions.map((session) => session.weekday) ?? [];
     return { ...all, ...sampleAttendance(student.classId, student, weekdays) };
   }, {});
+  const nextPaymentSetup = currentPaymentSetup
+    ? normalizePaymentSetup({ ...currentPaymentSetup, classes: {}, overrides: {} })
+    : { ...DEFAULT_PAYMENT_SETUP, classes: {}, overrides: {} };
+
   return {
-    profile: profile ?? { teacherName: "Thầy Minh Quân", subject: "Toán", trialStartedAt: new Date().toISOString(), planTier: "trial" },
+    profile: profile ?? {
+      teacherName: "Thầy Minh Quân",
+      subject: "Toán",
+      trialStartedAt: new Date().toISOString(),
+      planTier: "trial",
+    },
     classes,
     dismissedGuides: [],
     students,
@@ -348,7 +460,7 @@ export function sampleRoom(profile: WorkspaceProfile | null): RoomState {
     ),
     exams: classes.flatMap((item) => sampleExams(item.id)),
     payments: seedPayments(),
-    paymentSetup: DEFAULT_PAYMENT_SETUP,
+    paymentSetup: nextPaymentSetup,
   };
 }
 
@@ -364,32 +476,57 @@ export function countMarks(marks: { status: string }[]): AttendanceBase {
 }
 
 function normalizeClass(room: ClassRoom): ClassRoom {
-  const mode = room.billingMode === "prepaid_monthly" || room.billingMode === "session_package" ? room.billingMode : "postpaid";
+  const mode =
+    room.billingMode === "prepaid_monthly" || room.billingMode === "session_package"
+      ? room.billingMode
+      : "postpaid";
   return {
     ...room,
+    fee: sanitizeAmount(room.fee),
     billingMode: mode,
     sessions: room.sessions ?? [],
-    plannedSessions: room.plannedSessions || 8,
-    packageSize: room.packageSize || 8,
+    plannedSessions: sanitizeCount(room.plannedSessions) || 8,
+    packageSize: sanitizeCount(room.packageSize) || 8,
+  };
+}
+
+function normalizeStudent(student: StoredStudent): StoredStudent {
+  return {
+    ...student,
+    note: student.note ?? "",
+    attended: sanitizeCount(student.attended),
+    absent: sanitizeCount(student.absent),
+    remainingSessions: sanitizeCount(student.remainingSessions),
   };
 }
 
 function normalizeProfile(profile?: WorkspaceProfile | null): WorkspaceProfile | null {
-  if (!profile?.teacherName) return null;
-  const planTier =
-    profile.planTier === "plus" || profile.planTier === "pro" || profile.planTier === "plus_yearly" || profile.planTier === "pro_yearly"
+  const teacherName = profile?.teacherName?.trim() ?? "";
+  if (!teacherName) return null;
+  const planTier: PlanTier =
+    profile?.planTier === "plus" ||
+    profile?.planTier === "pro" ||
+    profile?.planTier === "plus_yearly" ||
+    profile?.planTier === "pro_yearly"
       ? profile.planTier
       : "trial";
-  const honorific = profile.honorific === "co" || profile.honorific === "thay" ? profile.honorific : detectHonorific(profile.teacherName) ?? undefined;
+  const honorific =
+    profile?.honorific === "co" || profile?.honorific === "thay"
+      ? profile.honorific
+      : detectHonorific(teacherName) ?? undefined;
+  const rawTrialStart = profile?.trialStartedAt;
+  const trialStartedAt =
+    rawTrialStart && Number.isFinite(new Date(rawTrialStart).getTime()) ? rawTrialStart : undefined;
+
   return {
-    teacherName: profile.teacherName,
-    subject: profile.subject || "Toán",
-    trialStartedAt: profile.trialStartedAt,
+    teacherName,
+    subject: profile?.subject?.trim() || "Toán",
+    trialStartedAt,
     planTier,
     honorific,
-    email: profile.email,
-    phone: profile.phone,
-    avatarUrl: profile.avatarUrl,
+    email: profile?.email,
+    phone: profile?.phone,
+    avatarUrl: profile?.avatarUrl,
   };
 }
 
@@ -398,10 +535,16 @@ function normalizeExam(exam: StoredExam): StoredExam {
 }
 
 function normalizePaymentSetup(raw?: Partial<PaymentSetup>): PaymentSetup {
-  const qrMode = raw?.qrMode === "upload" || raw?.qrMode === "hidden" || raw?.qrMode === "auto" ? raw.qrMode : raw?.customQrUrl ? "upload" : "auto";
+  const qrMode: QrDisplayMode =
+    raw?.qrMode === "upload" || raw?.qrMode === "hidden" || raw?.qrMode === "auto"
+      ? raw.qrMode
+      : raw?.customQrUrl
+        ? "upload"
+        : "auto";
   return {
     bankBin: raw?.bankBin ?? DEFAULT_PAYMENT_SETUP.bankBin,
     bankAccount: raw?.bankAccount ?? DEFAULT_PAYMENT_SETUP.bankAccount,
+    bankAccountName: raw?.bankAccountName ?? DEFAULT_PAYMENT_SETUP.bankAccountName,
     customQrUrl: raw?.customQrUrl ?? null,
     qrMode,
     classes: raw?.classes ?? {},
@@ -419,7 +562,7 @@ export function loadRoom(): RoomState {
       profile: normalizeProfile(parsed.profile),
       classes: (parsed.classes ?? []).map(normalizeClass),
       dismissedGuides: parsed.dismissedGuides ?? [],
-      students: parsed.students ?? [],
+      students: (parsed.students ?? []).map(normalizeStudent),
       attendance: Object.fromEntries(
         Object.entries(parsed.attendance ?? {}).flatMap(([key, status]) => {
           const next = normalizeStatus(status);
@@ -448,69 +591,107 @@ export function applyAccountPatch(patch: {
   bankAccountName?: string;
 }) {
   const current = loadRoom();
-  const paymentSetup = {
+  const paymentSetup = normalizePaymentSetup({
     ...current.paymentSetup,
     bankBin: patch.bankBin ?? current.paymentSetup.bankBin,
     bankAccount: patch.bankAccount ?? current.paymentSetup.bankAccount,
-  } as PaymentSetup & { bankAccountName?: string };
-  if (patch.bankAccountName !== undefined) paymentSetup.bankAccountName = patch.bankAccountName;
-  const next: RoomState = {
+    bankAccountName: patch.bankAccountName ?? current.paymentSetup.bankAccountName,
+  });
+
+  const patchedName = patch.teacherName?.trim() || "";
+  let nextProfile = current.profile;
+  if (current.profile) {
+    nextProfile = {
+      ...current.profile,
+      teacherName: patchedName || current.profile.teacherName,
+      subject: patch.subject?.trim() || current.profile.subject,
+      email: patch.email ?? current.profile.email,
+      phone: patch.phone ?? current.profile.phone,
+      planTier: patch.planTier ?? current.profile.planTier,
+    };
+  } else if (patchedName) {
+    nextProfile = {
+      teacherName: patchedName,
+      subject: patch.subject?.trim() || "Toán",
+      honorific: detectHonorific(patchedName) ?? undefined,
+      email: patch.email,
+      phone: patch.phone,
+      planTier: patch.planTier ?? "trial",
+      trialStartedAt: new Date().toISOString(),
+    };
+  }
+
+  saveRoom({
     ...current,
-    profile: current.profile
-      ? {
-          ...current.profile,
-          teacherName: patch.teacherName || current.profile.teacherName,
-          subject: patch.subject || current.profile.subject,
-          email: patch.email ?? current.profile.email,
-          phone: patch.phone ?? current.profile.phone,
-          planTier: patch.planTier ?? current.profile.planTier,
-        }
-      : {
-          teacherName: patch.teacherName || "",
-          subject: patch.subject || "Toán",
-          email: patch.email,
-          phone: patch.phone,
-          planTier: patch.planTier ?? "trial",
-          trialStartedAt: new Date().toISOString(),
-        },
+    profile: nextProfile,
     paymentSetup,
-  };
-  saveRoom(next);
+  });
 }
 
-function saveRoom(next: RoomState) {
-  window.localStorage.setItem(KEY, JSON.stringify(next));
-  window.dispatchEvent(new Event(EVENT));
-  void syncSupabase(next);
+function saveRoom(next: RoomState, sourceId?: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(KEY, JSON.stringify(next));
+  } catch (err) {
+    console.warn("[classStore] Không lưu được dữ liệu vào localStorage:", err);
+    return false;
+  }
+  window.dispatchEvent(new CustomEvent<SyncEventDetail>(EVENT, { detail: { sourceId, state: next } }));
+  scheduleSupabaseSync(next);
+  return true;
 }
 
 export function useClassRoom() {
   const [state, setState] = useState<RoomState>(emptyRoom);
   const [ready, setReady] = useState(false);
   const stateRef = useRef(state);
+  const instanceIdRef = useRef<string>("");
   stateRef.current = state;
 
   useEffect(() => {
-    const sync = () => {
+    instanceIdRef.current = createLocalId("hook");
+
+    const syncLocal = () => {
       const next = loadRoom();
       stateRef.current = next;
       setState(next);
     };
-    sync();
+
+    const onCustomEvent = (event: Event) => {
+      const detail = (event as CustomEvent<SyncEventDetail>).detail;
+      if (detail?.sourceId && detail.sourceId === instanceIdRef.current) return;
+      if (detail?.state) {
+        stateRef.current = detail.state;
+        setState(detail.state);
+        return;
+      }
+      syncLocal();
+    };
+
+    const onStorageEvent = (event: StorageEvent) => {
+      if (event.key !== KEY && event.key !== null) return;
+      syncLocal();
+    };
+
+    syncLocal();
     setReady(true);
-    window.addEventListener(EVENT, sync);
-    window.addEventListener("storage", sync);
+    window.addEventListener(EVENT, onCustomEvent);
+    window.addEventListener("storage", onStorageEvent);
     return () => {
-      window.removeEventListener(EVENT, sync);
-      window.removeEventListener("storage", sync);
+      window.removeEventListener(EVENT, onCustomEvent);
+      window.removeEventListener("storage", onStorageEvent);
     };
   }, []);
 
-  function update(recipe: (current: RoomState) => RoomState) {
-    const next = recipe(stateRef.current);
+  function update(recipe: (current: RoomState) => RoomState): boolean {
+    const previous = stateRef.current;
+    const next = recipe(previous);
+    if (next === previous) return true;
+    const saved = saveRoom(next, instanceIdRef.current || undefined);
+    if (!saved) return false;
     stateRef.current = next;
     setState(next);
-    saveRoom(next);
+    return true;
   }
 
   return {
@@ -520,56 +701,96 @@ export function useClassRoom() {
       return state.students.filter((student) => student.classId === classId);
     },
     setProfile(profile: WorkspaceProfile) {
-      update((current) => ({
-        ...current,
-        profile: {
-          teacherName: profile.teacherName,
-          subject: profile.subject || current.profile?.subject || "Toán",
-          trialStartedAt: profile.trialStartedAt ?? current.profile?.trialStartedAt ?? new Date().toISOString(),
-          planTier: profile.planTier ?? current.profile?.planTier ?? "trial",
-          honorific: profile.honorific ?? current.profile?.honorific ?? detectHonorific(profile.teacherName) ?? undefined,
-          email: profile.email ?? current.profile?.email,
-          phone: profile.phone ?? current.profile?.phone,
-          avatarUrl: profile.avatarUrl ?? current.profile?.avatarUrl,
-        },
-      }));
+      update((current) => {
+        const teacherName = profile.teacherName?.trim() ?? "";
+        if (!teacherName) return current;
+        return {
+          ...current,
+          profile: {
+            teacherName,
+            subject: profile.subject?.trim() || current.profile?.subject || "Toán",
+            trialStartedAt: profile.trialStartedAt ?? current.profile?.trialStartedAt ?? new Date().toISOString(),
+            planTier: profile.planTier ?? current.profile?.planTier ?? "trial",
+            honorific: profile.honorific ?? current.profile?.honorific ?? detectHonorific(teacherName) ?? undefined,
+            email: profile.email ?? current.profile?.email,
+            phone: profile.phone ?? current.profile?.phone,
+            avatarUrl: profile.avatarUrl ?? current.profile?.avatarUrl,
+          },
+        };
+      });
     },
     dismissGuide(id: string) {
       update((current) => ({
         ...current,
-        dismissedGuides: current.dismissedGuides.includes(id) ? current.dismissedGuides : [...current.dismissedGuides, id],
+        dismissedGuides: current.dismissedGuides.includes(id)
+          ? current.dismissedGuides
+          : [...current.dismissedGuides, id],
       }));
     },
     saveClass(room: ClassRoom) {
+      const normalized = normalizeClass(room);
       update((current) => {
-        const index = current.classes.findIndex((item) => item.id === room.id);
+        const index = current.classes.findIndex((item) => item.id === normalized.id);
         const next = [...current.classes];
-        if (index >= 0) next[index] = room;
-        else next.push(room);
+        if (index >= 0) next[index] = normalized;
+        else next.push(normalized);
         return { ...current, classes: next };
       });
     },
     deleteClass(classId: string) {
-      update((current) => ({
-        ...current,
-        classes: current.classes.filter((item) => item.id !== classId),
-        students: current.students.filter((item) => item.classId !== classId),
-        attempts: current.attempts.filter((item) => item.classId !== classId),
-        exams: current.exams.filter((item) => item.classId !== classId),
-        payments: current.payments.filter((item) => item.classId !== classId),
-        scores: Object.fromEntries(Object.entries(current.scores).filter(([key]) => !key.startsWith(`${classId}:`))),
-        attendance: Object.fromEntries(Object.entries(current.attendance).filter(([key]) => !key.startsWith(`${classId}:`))),
-      }));
+      update((current) => {
+        const nextClassesSetup = { ...current.paymentSetup.classes };
+        delete nextClassesSetup[classId];
+        const nextOverrides = Object.fromEntries(
+          Object.entries(current.paymentSetup.overrides).filter(([key]) => !key.startsWith(`${classId}:`)),
+        );
+        return {
+          ...current,
+          classes: current.classes.filter((item) => item.id !== classId),
+          students: current.students.filter((item) => item.classId !== classId),
+          attempts: current.attempts.filter((item) => item.classId !== classId),
+          exams: current.exams.filter((item) => item.classId !== classId),
+          payments: current.payments.filter((item) => item.classId !== classId),
+          scores: Object.fromEntries(Object.entries(current.scores).filter(([key]) => !key.startsWith(`${classId}:`))),
+          attendance: Object.fromEntries(
+            Object.entries(current.attendance).filter(([key]) => !key.startsWith(`${classId}:`)),
+          ),
+          paymentSetup: {
+            ...current.paymentSetup,
+            classes: nextClassesSetup,
+            overrides: nextOverrides,
+          },
+        };
+      });
     },
     deleteStudent(classId: string, studentId: string) {
-      update((current) => ({
-        ...current,
-        students: current.students.filter((item) => !(item.classId === classId && item.id === studentId)),
-        attempts: current.attempts.filter((item) => !(item.classId === classId && item.studentId === studentId)),
-        attendance: Object.fromEntries(
-          Object.entries(current.attendance).filter(([key]) => !key.startsWith(`${classId}:${studentId}:`) && key !== `${classId}:${studentId}`),
-        ),
-      }));
+      update((current) => {
+        const studentKey = `${classId}:${studentId}`;
+        const nextOverrides = Object.fromEntries(
+          Object.entries(current.paymentSetup.overrides).filter(
+            ([key]) => key !== studentKey && !key.startsWith(`${studentKey}:`),
+          ),
+        );
+        const nextScores = Object.fromEntries(
+          Object.entries(current.scores).filter(([key]) => key !== studentKey),
+        );
+        return {
+          ...current,
+          students: current.students.filter((item) => !(item.classId === classId && item.id === studentId)),
+          attempts: current.attempts.filter((item) => !(item.classId === classId && item.studentId === studentId)),
+          payments: current.payments.filter((item) => !(item.classId === classId && item.studentId === studentId)),
+          scores: nextScores,
+          attendance: Object.fromEntries(
+            Object.entries(current.attendance).filter(
+              ([key]) => !key.startsWith(`${studentKey}:`) && key !== studentKey,
+            ),
+          ),
+          paymentSetup: {
+            ...current.paymentSetup,
+            overrides: nextOverrides,
+          },
+        };
+      });
     },
     addStudents(classId: string, rows: { name: string; phone: string; note?: string }[]) {
       update((current) => ({
@@ -577,7 +798,7 @@ export function useClassRoom() {
         students: [
           ...current.students,
           ...rows.map((row, index) => ({
-            id: `st-${Date.now().toString(36)}-${index}`,
+            id: createLocalId("st", index),
             classId,
             name: row.name,
             phone: row.phone,
@@ -590,22 +811,27 @@ export function useClassRoom() {
       }));
     },
     loadSample() {
-      update((current) => sampleRoom(current.profile));
+      update((current) => sampleRoom(current.profile, current.paymentSetup));
     },
     setStatus(classId: string, studentId: string, date: string, status: TodayStatus) {
+      if (!ISO_DATE_RE.test(date)) return;
       const key = attendanceKey(classId, studentId, date);
       update((current) => ({
         ...current,
         attendance: { ...current.attendance, [key]: status },
       }));
     },
-    setExamAccess(examId: string, patch: { accepting?: boolean; reveal?: boolean; statusChoice?: StoredExam["statusChoice"] }) {
+    setExamAccess(
+      examId: string,
+      patch: { accepting?: boolean; reveal?: boolean; statusChoice?: StoredExam["statusChoice"] },
+    ) {
       update((current) => ({
         ...current,
         exams: current.exams.map((item) => (item.id === examId ? { ...item, ...patch } : item)),
       }));
     },
     markAll(classId: string, date: string, studentIds: string[], status: TodayStatus) {
+      if (!ISO_DATE_RE.test(date) || studentIds.length === 0) return;
       update((current) => {
         const attendance = { ...current.attendance };
         for (const studentId of studentIds) attendance[attendanceKey(classId, studentId, date)] = status;
@@ -613,31 +839,47 @@ export function useClassRoom() {
       });
     },
     setScore(classId: string, studentId: string, score: number) {
+      if (!Number.isFinite(score)) return;
       update((current) => ({
         ...current,
         scores: { ...current.scores, [`${classId}:${studentId}`]: score },
       }));
     },
     saveStudent(student: StoredStudent) {
+      const normalized = normalizeStudent(student);
       update((current) => {
-        const index = current.students.findIndex((item) => item.classId === student.classId && item.id === student.id);
+        const index = current.students.findIndex(
+          (item) => item.classId === normalized.classId && item.id === normalized.id,
+        );
         const students = [...current.students];
-        if (index >= 0) students[index] = student;
-        else students.push(student);
+        if (index >= 0) students[index] = normalized;
+        else students.push(normalized);
         return { ...current, students };
       });
     },
     saveExam(exam: StoredExam) {
+      const normalized = normalizeExam(exam);
       update((current) => {
-        const index = current.exams.findIndex((item) => item.id === exam.id);
+        const index = current.exams.findIndex((item) => item.id === normalized.id);
         const exams = [...current.exams];
-        if (index >= 0) exams[index] = exam;
-        else exams.unshift(exam);
+        if (index >= 0) exams[index] = normalized;
+        else exams.unshift(normalized);
         return { ...current, exams };
       });
     },
+    deleteExam(examId: string): boolean {
+      if (!examId) return false;
+      return update((current) => ({
+        ...current,
+        exams: current.exams.filter((item) => item.id !== examId),
+        attempts: current.attempts.filter((item) => item.examId !== examId),
+      }));
+    },
     addAttempt(attempt: DemoAttempt) {
-      update((current) => ({ ...current, attempts: [attempt, ...current.attempts.filter((item) => item.id !== attempt.id)] }));
+      update((current) => ({
+        ...current,
+        attempts: [attempt, ...current.attempts.filter((item) => item.id !== attempt.id)],
+      }));
     },
     markSent(classId: string, studentId: string, billingPeriod: string, sessionsCount: number, amount: number) {
       update((current) => {
@@ -646,19 +888,22 @@ export function useClassRoom() {
         if (existing?.status === "paid" || existing?.status === "sent") return current;
         const next: PaymentRecord = {
           id,
-          tenantId: "demo",
+          tenantId: existing?.tenantId ?? "demo",
           classId,
           studentId,
           billingPeriod,
-          sessionsCount: existing?.sessionsCount ?? sessionsCount,
-          amount: existing?.amount ?? amount,
+          sessionsCount: sanitizeCount(sessionsCount),
+          amount: sanitizeAmount(amount),
           status: "sent",
           paymentMethod: null,
           paidAt: null,
           note: existing?.note ?? "",
           previousStatus: "unsent",
+          paidHistory: existing?.paidHistory,
         };
-        const payments = existing ? current.payments.map((item) => (item.id === id ? next : item)) : [next, ...current.payments];
+        const payments = existing
+          ? current.payments.map((item) => (item.id === id ? next : item))
+          : [next, ...current.payments];
         return { ...current, payments };
       });
     },
@@ -676,28 +921,43 @@ export function useClassRoom() {
         const id = paymentId(input.classId, input.studentId, input.billingPeriod);
         const existing = current.payments.find((item) => item.id === id);
         const alreadyPaid = existing?.status === "paid";
+        const safeCredit = sanitizeCount(input.packageCredit);
+        const history = [...(existing?.paidHistory ?? [])];
+        if (existing?.paidAt && !history.includes(existing.paidAt)) {
+          history.push(existing.paidAt);
+        }
+        const now = new Date().toISOString();
+        if (!alreadyPaid) history.push(now);
+
         const next: PaymentRecord = {
           id,
-          tenantId: "demo",
+          tenantId: existing?.tenantId ?? "demo",
           classId: input.classId,
           studentId: input.studentId,
           billingPeriod: input.billingPeriod,
-          sessionsCount: input.sessionsCount,
-          amount: input.amount,
+          sessionsCount: sanitizeCount(input.sessionsCount),
+          amount: sanitizeAmount(input.amount),
           status: "paid",
           paymentMethod: input.paymentMethod,
-          paidAt: alreadyPaid ? existing.paidAt : new Date().toISOString(),
+          paidAt: alreadyPaid ? (existing.paidAt ?? now) : now,
           note: input.note,
-          previousStatus: alreadyPaid ? existing.previousStatus : (existing?.status ?? "unsent"),
-          packageCredit: alreadyPaid ? existing.packageCredit : input.packageCredit,
+          previousStatus: alreadyPaid
+            ? existing.previousStatus
+            : existing?.status === "unsent" || existing?.status === "sent"
+              ? existing.status
+              : "unsent",
+          packageCredit: alreadyPaid ? sanitizeCount(existing.packageCredit ?? 0) : safeCredit,
+          paidHistory: history,
         };
-        const payments = existing ? current.payments.map((item) => (item.id === id ? next : item)) : [next, ...current.payments];
-        const credit = alreadyPaid ? 0 : input.packageCredit;
+        const payments = existing
+          ? current.payments.map((item) => (item.id === id ? next : item))
+          : [next, ...current.payments];
+        const creditDelta = alreadyPaid ? 0 : safeCredit;
         const students =
-          credit > 0
+          creditDelta > 0
             ? current.students.map((student) =>
                 student.classId === input.classId && student.id === input.studentId
-                  ? { ...student, remainingSessions: student.remainingSessions + credit }
+                  ? { ...student, remainingSessions: student.remainingSessions + creditDelta }
                   : student,
               )
             : current.students;
@@ -722,31 +982,71 @@ export function useClassRoom() {
       update((current) => {
         const id = paymentId(input.classId, input.studentId, input.billingPeriod);
         const existing = current.payments.find((item) => item.id === id);
-        const history = [...(existing?.paidHistory ?? [])];
-        if (existing?.paidAt && !history.includes(existing.paidAt)) history.push(existing.paidAt);
-        const now = new Date().toISOString();
-        if (input.paid) history.push(now);
         const wasPaid = existing?.status === "paid";
-        const applied = existing?.packageCredit ?? 0;
-        const credit = input.paid ? input.packageCredit ?? applied : 0;
-        const delta = input.paid && !wasPaid ? credit : !input.paid && wasPaid ? -applied : 0;
+        const applied = sanitizeCount(existing?.packageCredit ?? 0);
+        const requestedCredit =
+          input.packageCredit === undefined ? undefined : sanitizeCount(input.packageCredit);
+
+        const history = [...(existing?.paidHistory ?? [])];
+        if (existing?.paidAt && !history.includes(existing.paidAt)) {
+          history.push(existing.paidAt);
+        }
+        const now = new Date().toISOString();
+
+        let nextStatus: PaymentStatus;
+        let nextPaidAt: string | null;
+        let nextMethod: PaymentMethod | null;
+        let nextPreviousStatus: PaymentStatus | undefined;
+        let nextCredit: number;
+        let delta: number;
+
+        if (input.paid) {
+          nextStatus = "paid";
+          nextMethod = existing?.paymentMethod ?? "transfer";
+          if (wasPaid) {
+            nextPaidAt = existing.paidAt ?? now;
+            nextPreviousStatus = existing.previousStatus;
+            nextCredit = applied;
+            delta = 0;
+          } else {
+            history.push(now);
+            nextPaidAt = now;
+            nextPreviousStatus =
+              existing?.status === "unsent" || existing?.status === "sent" ? existing.status : "unsent";
+            nextCredit = requestedCredit ?? applied;
+            delta = nextCredit;
+          }
+        } else {
+          nextStatus =
+            existing?.previousStatus === "unsent" || existing?.previousStatus === "sent"
+              ? existing.previousStatus
+              : "unsent";
+          nextPaidAt = null;
+          nextMethod = null;
+          nextPreviousStatus = undefined;
+          nextCredit = 0;
+          delta = wasPaid ? -applied : 0;
+        }
+
         const next: PaymentRecord = {
           id,
-          tenantId: "demo",
+          tenantId: existing?.tenantId ?? "demo",
           classId: input.classId,
           studentId: input.studentId,
           billingPeriod: input.billingPeriod,
-          sessionsCount: input.sessionsCount,
-          amount: input.amount,
-          status: input.paid ? "paid" : "unsent",
-          paymentMethod: input.paid ? existing?.paymentMethod ?? "transfer" : null,
-          paidAt: input.paid ? now : null,
+          sessionsCount: sanitizeCount(input.sessionsCount),
+          amount: sanitizeAmount(input.amount),
+          status: nextStatus,
+          paymentMethod: nextMethod,
+          paidAt: nextPaidAt,
           note: existing?.note ?? "",
-          previousStatus: existing?.status,
-          packageCredit: credit,
+          previousStatus: nextPreviousStatus,
+          packageCredit: nextCredit,
           paidHistory: history,
         };
-        const payments = existing ? current.payments.map((item) => (item.id === id ? next : item)) : [next, ...current.payments];
+        const payments = existing
+          ? current.payments.map((item) => (item.id === id ? next : item))
+          : [next, ...current.payments];
         const students =
           delta === 0
             ? current.students
@@ -761,17 +1061,21 @@ export function useClassRoom() {
     setPaymentSetup(patch: Partial<PaymentSetup>) {
       update((current) => ({
         ...current,
-        paymentSetup: { ...DEFAULT_PAYMENT_SETUP, ...current.paymentSetup, ...patch },
+        paymentSetup: normalizePaymentSetup({ ...current.paymentSetup, ...patch }),
       }));
     },
     undoPayment(id: string) {
       update((current) => {
         const existing = current.payments.find((item) => item.id === id);
         if (!existing || existing.status !== "paid") return current;
-        const credit = existing.packageCredit ?? 0;
+        const credit = sanitizeCount(existing.packageCredit ?? 0);
+        const restoredStatus: PaymentStatus =
+          existing.previousStatus === "unsent" || existing.previousStatus === "sent"
+            ? existing.previousStatus
+            : "sent";
         const restored: PaymentRecord = {
           ...existing,
-          status: existing.previousStatus ?? "sent",
+          status: restoredStatus,
           paymentMethod: null,
           paidAt: null,
           note: "",
@@ -795,6 +1099,38 @@ export function useClassRoom() {
   };
 }
 
+let syncTimer: number | null = null;
+let syncInFlight = false;
+let queuedState: RoomState | null = null;
+let lastSyncedTenantId: string | null = null;
+let lastSyncedQr: string | null | undefined = undefined;
+
+function scheduleSupabaseSync(state: RoomState) {
+  if (typeof window === "undefined") return;
+  queuedState = state;
+  if (syncTimer !== null) {
+    window.clearTimeout(syncTimer);
+  }
+  syncTimer = window.setTimeout(() => {
+    syncTimer = null;
+    void flushSupabaseSync();
+  }, SYNC_DEBOUNCE_MS);
+}
+
+async function flushSupabaseSync() {
+  if (syncInFlight || !queuedState) return;
+  syncInFlight = true;
+  try {
+    while (queuedState) {
+      const snapshot = queuedState;
+      queuedState = null;
+      await syncSupabase(snapshot);
+    }
+  } finally {
+    syncInFlight = false;
+  }
+}
+
 async function syncSupabase(state: RoomState) {
   try {
     const supabase = getSupabase();
@@ -802,34 +1138,51 @@ async function syncSupabase(state: RoomState) {
     const { data: userData } = await supabase.auth.getUser();
     if (!userData.user) return;
     await pushWorkspace(supabase, state, userData.user.id);
-  } catch {
-    // Máy dùng thử vẫn giữ localStorage khi chưa đăng nhập hoặc bảng chưa khớp.
+  } catch (err) {
+    console.warn("[classStore] Đồng bộ Supabase gặp lỗi:", err);
   }
 }
 
-async function pushWorkspace(supabase: NonNullable<ReturnType<typeof getSupabase>>, state: RoomState, userId: string) {
-  const { data } = await supabase.from("tenants").select("id").eq("owner_id", userId).limit(1);
+async function pushWorkspace(
+  supabase: NonNullable<ReturnType<typeof getSupabase>>,
+  state: RoomState,
+  userId: string,
+) {
+  const { data, error } = await supabase.from("tenants").select("id").eq("owner_id", userId).limit(1);
+  if (error) {
+    console.warn("[classStore] Không đọc được tenants:", error.message);
+    return;
+  }
   const tenantId = data?.[0]?.id;
   if (!tenantId) return;
-  await supabase
-    .from("tenants")
-    .update({
-      bank_bin: state.paymentSetup.bankBin,
-      bank_account: state.paymentSetup.bankAccount,
-      custom_qr_url: state.paymentSetup.customQrUrl,
-    })
-    .eq("id", tenantId);
-  const profilePatch: Record<string, string> = {};
-  if (state.profile?.teacherName) profilePatch.name = state.profile.teacherName;
-  if (state.profile?.subject) profilePatch.subject = state.profile.subject;
-  if (state.profile?.phone) profilePatch.phone = state.profile.phone;
-  if (state.profile?.email) profilePatch.email = state.profile.email;
-  if (Object.keys(profilePatch).length) await supabase.from("tenants").update(profilePatch).eq("owner_id", userId);
+
+  const tenantPatch: Record<string, string | null> = {
+    bank_bin: state.paymentSetup.bankBin,
+    bank_account: state.paymentSetup.bankAccount,
+  };
+  const qrChanged = tenantId !== lastSyncedTenantId || state.paymentSetup.customQrUrl !== lastSyncedQr;
+  if (qrChanged) {
+    tenantPatch.custom_qr_url = state.paymentSetup.customQrUrl;
+  }
+  if (state.profile?.teacherName) tenantPatch.name = state.profile.teacherName;
+  if (state.profile?.subject) tenantPatch.subject = state.profile.subject;
+  if (state.profile?.phone) tenantPatch.phone = state.profile.phone;
+  if (state.profile?.email) tenantPatch.email = state.profile.email;
+
+  const { error: tenantError } = await supabase.from("tenants").update(tenantPatch).eq("id", tenantId);
+  if (tenantError) {
+    console.warn("[classStore] Cập nhật tenants thất bại:", tenantError.message);
+  } else {
+    lastSyncedTenantId = tenantId;
+    if (qrChanged) {
+      lastSyncedQr = state.paymentSetup.customQrUrl;
+    }
+  }
+
   await syncWorkspaceTables(supabase, state, userId);
 }
 
-const skippedTables = new Set<string>();
-
+// Giữ nguyên thuật toán tạo UUID cũ để không làm tách rời ID các dòng đã đồng bộ trước đó.
 function stableUuid(value: string) {
   let h1 = 0x811c9dc5;
   let h2 = 0x811c9dc5;
@@ -844,10 +1197,18 @@ function stableUuid(value: string) {
   return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-4${raw.slice(13, 16)}-a${raw.slice(17, 20)}-${raw.slice(20, 32)}`;
 }
 
-async function tryUpsert(supabase: NonNullable<ReturnType<typeof getSupabase>>, table: string, rows: object[]) {
-  if (!rows.length || skippedTables.has(table)) return;
+async function tryUpsert(
+  supabase: NonNullable<ReturnType<typeof getSupabase>>,
+  table: string,
+  rows: object[],
+): Promise<boolean> {
+  if (!rows.length) return true;
   const { error } = await supabase.from(table).upsert(rows);
-  if (error) skippedTables.add(table);
+  if (error) {
+    console.warn(`[classStore] Đồng bộ bảng "${table}" thất bại:`, error.message);
+    return false;
+  }
+  return true;
 }
 
 async function syncWorkspaceTables(
@@ -856,10 +1217,17 @@ async function syncWorkspaceTables(
   userId: string,
 ) {
   const classId = (localId: string) => stableUuid(`${userId}:class:${localId}`);
-  const studentId = (localClassId: string, localStudentId: string) => stableUuid(`${userId}:student:${localClassId}:${localStudentId}`);
-  const classIds = new Set(state.classes.map((room) => room.id));
+  const studentId = (localClassId: string, localStudentId: string) =>
+    stableUuid(`${userId}:student:${localClassId}:${localStudentId}`);
 
-  await tryUpsert(
+  const classIds = new Set(state.classes.map((room) => room.id));
+  const studentKeys = new Set(
+    state.students
+      .filter((student) => classIds.has(student.classId))
+      .map((student) => `${student.classId}:${student.id}`),
+  );
+
+  const classesOk = await tryUpsert(
     supabase,
     "classes",
     state.classes.map((room) => ({
@@ -874,7 +1242,9 @@ async function syncWorkspaceTables(
       package_size: room.packageSize || 8,
     })),
   );
-  await tryUpsert(
+  if (!classesOk) return;
+
+  const studentsOk = await tryUpsert(
     supabase,
     "students",
     state.students
@@ -889,22 +1259,37 @@ async function syncWorkspaceTables(
         remaining_sessions: student.remainingSessions || 0,
       })),
   );
-  const attendance = Object.entries(state.attendance).flatMap(([key, status]) => {
-    const next = normalizeStatus(status);
-    if (!next) return [];
-    const [localClassId, localStudentId, sessionDate] = key.split(":");
-    if (!localClassId || !localStudentId || !classIds.has(localClassId)) return [];
-    return [{
-      id: stableUuid(`${userId}:attendance:${key}`),
-      owner_id: userId,
-      class_id: classId(localClassId),
-      student_id: studentId(localClassId, localStudentId),
-      session_date: sessionDate ?? localISODate(),
-      status: next,
-      note: "",
-    }];
-  });
-  await tryUpsert(supabase, "attendance", attendance);
+
+  if (studentsOk) {
+    const attendance = Object.entries(state.attendance).flatMap(([key, status]) => {
+      const next = normalizeStatus(status);
+      if (!next) return [];
+      const [localClassId, localStudentId, sessionDate] = key.split(":");
+      if (
+        !localClassId ||
+        !localStudentId ||
+        !sessionDate ||
+        !ISO_DATE_RE.test(sessionDate) ||
+        !classIds.has(localClassId) ||
+        !studentKeys.has(`${localClassId}:${localStudentId}`)
+      ) {
+        return [];
+      }
+      // Không gửi cột note rỗng để tránh ghi đè ghi chú điểm danh đang có trên DB.
+      return [
+        {
+          id: stableUuid(`${userId}:attendance:${key}`),
+          owner_id: userId,
+          class_id: classId(localClassId),
+          student_id: studentId(localClassId, localStudentId),
+          session_date: sessionDate,
+          status: next,
+        },
+      ];
+    });
+    await tryUpsert(supabase, "attendance", attendance);
+  }
+
   await tryUpsert(
     supabase,
     "exams",
@@ -914,7 +1299,7 @@ async function syncWorkspaceTables(
         id: stableUuid(`${userId}:exam:${exam.id}`),
         owner_id: userId,
         class_id: classId(exam.classId),
-        slug: exam.slug,
+        slug: examSlug(exam),
         title: exam.title,
         exam_date: exam.date,
         part1: exam.part1,
@@ -928,47 +1313,9 @@ async function syncWorkspaceTables(
         essay: exam.essay ?? [],
       })),
   );
-  await tryUpsert(
-    supabase,
-    "exam_submissions",
-    state.attempts
-      .filter((attempt) => classIds.has(attempt.classId))
-      .map((attempt) => ({
-        id: stableUuid(`${userId}:submission:${attempt.id}`),
-        exam_id: stableUuid(`${userId}:exam:${attempt.examId}`),
-        student_id: studentId(attempt.classId, attempt.studentId),
-        part1_score: 0,
-        part2_score: 0,
-        part3_score: 0,
-        total_score: 0,
-        answers: attempt,
-        question_grades: [],
-        status: "submitted",
-        teacher_comment: attempt.comment || "",
-        submitted_at: new Date().toISOString(),
-      })),
-  );
-  await tryUpsert(
-    supabase,
-    "tuition_invoices",
-    state.payments
-      .filter((item) => classIds.has(item.classId))
-      .map((item) => ({
-        id: stableUuid(`${userId}:invoice:${item.id}`),
-        owner_id: userId,
-        class_id: classId(item.classId),
-        student_id: studentId(item.classId, item.studentId),
-        billing_month: item.billingPeriod,
-        total_sessions: item.sessionsCount,
-        excused_sessions: 0,
-        unexcused_sessions: 0,
-        billable_sessions: item.sessionsCount,
-        price_per_session: state.classes.find((room) => room.id === item.classId)?.fee ?? 0,
-        adjustment_amount: 0,
-        adjustment_reason: item.note || "",
-        total_amount: item.amount,
-        status: item.status,
-        paid_at: item.paidAt,
-      })),
-  );
+
+  // Không upsert exam_submissions và tuition_invoices từ classStore vì dữ liệu cục bộ
+  // ở đây thiếu điểm từng phần, số buổi nghỉ và miễn giảm/phụ thu thật — ghi lên sẽ
+  // làm mất dữ liệu chấm bài/học phí thật trên Supabase. Hai bảng này nên ghi qua luồng
+  // API/store chuyên trách khi nối backend.
 }

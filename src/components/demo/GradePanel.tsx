@@ -228,7 +228,13 @@ function rememberManualClose(examId: string, closed: boolean) {
 
 function saveSubmissionsSafe(nextSubs: RawSubmission[]): { ok: boolean; error?: string } {
   try {
-    saveSubmissions(nextSubs);
+    const saved = saveSubmissions(nextSubs) as unknown;
+    if (saved === false) {
+      return {
+        ok: false,
+        error: "Bộ nhớ trình duyệt đã đầy hoặc bị chặn, chưa lưu được bài chấm. Hãy xóa bớt đề cũ hoặc giảm ảnh.",
+      };
+    }
     return { ok: true };
   } catch (err) {
     const isQuota =
@@ -242,6 +248,7 @@ function saveSubmissionsSafe(nextSubs: RawSubmission[]): { ok: boolean; error?: 
     };
   }
 }
+
 
 function localStamp(date = new Date()) {
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -338,13 +345,36 @@ function resolveEssayScore(
       limit,
     );
   }
-  if (submission?.questionGrades && submission.questionGrades.length > 0) {
+  // Bài chưa được chấm hay duyệt thì không được coi là đã có điểm, dù đã có sẵn mảng questionGrades
+  if (
+    submission &&
+    (submission.status === "reviewed" || submission.status === "ai_graded") &&
+    submission.questionGrades &&
+    submission.questionGrades.length > 0
+  ) {
     return clamp(
       submission.questionGrades.reduce((sum, g) => sum + (Number.isFinite(g.score) ? g.score : 0), 0),
       limit,
     );
   }
   return null;
+}
+
+// Điểm tự luận do AI chấm nhưng giáo viên chưa duyệt (chưa bấm Lưu trong khung chấm)
+function isEssayAiDraft(
+  hasEssay: boolean,
+  submitted: boolean,
+  essayScore: number | null,
+  attempt: AttemptWithEssay | null,
+  submission: RawSubmission | null,
+): boolean {
+  return (
+    hasEssay &&
+    submitted &&
+    essayScore !== null &&
+    submission?.status === "ai_graded" &&
+    typeof attempt?.essayScore !== "number"
+  );
 }
 
 type ScoreBandItem = (typeof bands)[number] & {
@@ -828,7 +858,8 @@ function PartField({
   function commit(raw: string) {
     const cleaned = raw.replace(/\s/g, "").replace(",", ".");
     const parsed = Number(cleaned);
-    if (!cleaned || !Number.isFinite(parsed)) {
+    // Số âm là gõ nhầm: giữ điểm cũ, không lưu thành 0
+    if (!cleaned || !Number.isFinite(parsed) || parsed < 0) {
       setText(value == null ? "" : formatScore(value));
       return;
     }
@@ -1085,12 +1116,7 @@ export function GradePanel({
         essayMax > 0 ? essayMax : 10,
       );
       const essayPending = hasEssay && submitted && essayScore === null;
-      const essayAiDraft =
-        hasEssay &&
-        submitted &&
-        essayScore !== null &&
-        submission?.status === "ai_graded" &&
-        typeof attempt?.essayScore !== "number";
+      const essayAiDraft = isEssayAiDraft(hasEssay, submitted, essayScore, attempt, submission);
 
       let totalScore: number | null = null;
       if (submitted && !essayPending) {
@@ -1112,21 +1138,26 @@ export function GradePanel({
       };
     });
 
+    // Nháp AI chưa duyệt không tham gia xếp hạng, tránh hạng đổi khi giáo viên sửa điểm
     const submittedTotals = baseRows
-      .filter((r) => r.submitted && !r.essayPending && r.totalScore !== null)
+      .filter((r) => r.submitted && !r.essayPending && !r.essayAiDraft && r.totalScore !== null)
       .map((r) => r.totalScore ?? 0);
 
     return baseRows.map((row) => ({
       ...row,
       rank:
-        row.submitted && !row.essayPending && row.totalScore !== null
+        row.submitted && !row.essayPending && !row.essayAiDraft && row.totalScore !== null
           ? rankFor(submittedTotals, row.totalScore)
           : null,
     }));
   }, [students, classAttempts, classSubmissions, paper, exam, hasObjective, hasEssay]);
 
   const gradedRows = useMemo(
-    () => rows.filter((row) => row.submitted && !row.essayPending && row.totalScore !== null),
+    () =>
+      rows.filter(
+        (row) =>
+          row.submitted && !row.essayPending && !row.essayAiDraft && row.totalScore !== null,
+      ),
     [rows],
   );
   const allSubmittedRows = useMemo(() => rows.filter((row) => row.submitted), [rows]);
@@ -1235,8 +1266,8 @@ export function GradePanel({
         });
       }
 
-      if (hasEssay && row.essayScore !== null) {
-        const essayGrades = row.attempt?.essayGrades ?? row.submission?.questionGrades ?? [];
+      if (hasEssay && row.essayScore !== null && !row.essayAiDraft) {
+        const essayGrades = getExistingEssayGrades(row);
         (exam.essay ?? []).forEach((eq) => {
           const found = essayGrades.find((g) => g.questionId === eq.id);
           if (!found) return;
@@ -1320,7 +1351,11 @@ export function GradePanel({
             sub,
             itemEssayMax > 0 ? itemEssayMax : 10,
           );
-          if (itemHasEssay && essScore === null) {
+          // Chưa chấm hoặc mới là nháp AI thì chưa tính vào điểm trung bình
+          if (
+            itemHasEssay &&
+            (essScore === null || isEssayAiDraft(itemHasEssay, true, essScore, att, sub))
+          ) {
             pendingCount += 1;
             return;
           }
@@ -1361,6 +1396,12 @@ export function GradePanel({
   const activeMenuExam = useMemo(
     () => (openMenuId ? (visibleExams.find((item) => item.id === openMenuId) as ExamExtended | undefined) ?? null : null),
     [openMenuId, visibleExams],
+  );
+
+  const deleteSubCount = useMemo(
+    () =>
+      activeMenuExam ? submissions.filter((item) => item.examId === activeMenuExam.id).length : 0,
+    [activeMenuExam, submissions],
   );
 
   const activeStatusExam = useMemo(
@@ -1421,8 +1462,55 @@ export function GradePanel({
     setStatusToast(null);
   }
 
+  // Ghi nhận xét giáo viên sửa trong phiếu điểm vào bài nộp đã có, để các nơi đọc từ examStore không bị lệch
+  function syncTeacherComment(studentId: string, comment: string) {
+    if (!exam) return;
+    const allSubs = loadSubmissions();
+    const idx = allSubs.findIndex((s) => s.examId === exam.id && s.studentId === studentId);
+    if (idx < 0 || (allSubs[idx].teacherComment ?? "") === comment) return;
+    const nextSubs = allSubs.map((s, i) => (i === idx ? { ...s, teacherComment: comment } : s));
+    const saved = saveSubmissionsSafe(nextSubs);
+    if (!saved.ok) {
+      setErrorToast(saved.error ?? "Chưa lưu được nhận xét vào bộ nhớ trình duyệt.");
+      return;
+    }
+    setSubmissions(nextSubs);
+    window.dispatchEvent(new Event(EXAM_SYNC_EVENT));
+  }
+
   function handleDeleteExam(targetId: string) {
+    // Chưa nối onDeleteExam thì không xóa giả (chỉ ẩn cục bộ rồi đề quay lại khi tải lại trang)
+    if (!onDeleteExam) return;
+
+    // Gọi tầng lưu trữ trước; chỉ khi xóa thành công mới ẩn đề và dọn bài nộp cục bộ
+    try {
+      const result = onDeleteExam(targetId) as unknown;
+      if (result === false) {
+        setErrorToast("Chưa xóa được đề. Hãy thử lại.");
+        return;
+      }
+    } catch {
+      setErrorToast("Chưa xóa được đề. Hãy thử lại.");
+      return;
+    }
+
     setDeletedExamIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+    setCopiedExamId((prev) => (prev === targetId ? null : prev));
+    rememberManualClose(targetId, false);
+
+    // Dọn bài nộp của đề đã xóa, vì ảnh tự luận dạng base64 rất nặng và dễ làm đầy localStorage
+    const allSubs = loadSubmissions();
+    const remainingSubs = allSubs.filter((s) => s.examId !== targetId);
+    if (remainingSubs.length !== allSubs.length) {
+      const saved = saveSubmissionsSafe(remainingSubs);
+      if (saved.ok) {
+        setSubmissions(remainingSubs);
+        window.dispatchEvent(new Event(EXAM_SYNC_EVENT));
+      } else {
+        setErrorToast(saved.error ?? "Chưa dọn được bài nộp của đề đã xóa.");
+      }
+    }
+
     if (examId === targetId) {
       setExamId("");
       setSlipId(null);
@@ -1438,7 +1526,6 @@ export function GradePanel({
     }
     setConfirmDeleteId(null);
     setOpenMenuId(null);
-    onDeleteExam?.(targetId);
   }
 
   function toggleStatusMenu(targetId: string, triggerEl: HTMLButtonElement) {
@@ -1558,7 +1645,7 @@ export function GradePanel({
       studentId: student.id,
       studentName: student.name,
       source: prevAttempt?.source ?? "live",
-      comment: comment || prevAttempt?.comment,
+      comment,
       manual: prevAttempt?.manual ?? null,
       ...sheet,
       ...(prevAttempt?.essayAnswers ? { essayAnswers: prevAttempt.essayAnswers } : {}),
@@ -1951,7 +2038,9 @@ export function GradePanel({
 
                   {confirmDeleteId === activeMenuExam.id ? (
                     <div className="space-y-1.5 rounded-lg bg-[#FEF2F2] p-2">
-                      <p className="text-[11px] font-semibold text-[#991B1B]">Xóa đề này?</p>
+                      <p className="text-[11px] font-semibold text-[#991B1B]">
+                        {deleteSubCount > 0 ? `Xóa đề này và ${deleteSubCount} bài nộp?` : "Xóa đề này?"}
+                      </p>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
@@ -2119,7 +2208,14 @@ export function GradePanel({
           <div className="grid gap-3 lg:grid-cols-2">
             <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-heading text-sm font-bold text-[#0F172A]">Phổ điểm</h3>
+                <h3 className="font-heading text-sm font-bold text-[#0F172A]">
+                  Phổ điểm
+                  {examTotalMax !== 10 ? (
+                    <span className="ml-1.5 font-sans text-[11px] font-medium text-[#64748B]">
+                      (quy đổi thang 10)
+                    </span>
+                  ) : null}
+                </h3>
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-[#64748B] tabular-nums">
                   <span>
                     {totals.length}/{students.length} HS
@@ -2275,7 +2371,19 @@ export function GradePanel({
 
                       <td className="px-3 py-2.5 font-heading font-bold tabular-nums">
                         {row.submitted && !row.essayPending && row.totalScore !== null ? (
-                          formatScore(row.totalScore)
+                          row.essayAiDraft ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 text-[#0E7490]"
+                              title="Tự luận mới là nháp AI, chưa tính vào hạng và phổ điểm"
+                            >
+                              {formatScore(row.totalScore)}
+                              <span className="rounded-md bg-[#ECFEFF] px-1.5 py-0.5 font-sans text-[10px] font-bold">
+                                Nháp
+                              </span>
+                            </span>
+                          ) : (
+                            formatScore(row.totalScore)
+                          )
                         ) : row.essayPending ? (
                           <span className="font-sans text-xs font-semibold text-[#B45309]">
                             Chờ chấm
@@ -2405,8 +2513,7 @@ export function GradePanel({
             (exam.essay ?? []).forEach((eq, idx) => {
               const qMax = safeMaxScore(eq.maxScore, 0);
               if (qMax <= 0) return;
-              const existingEssayGrades: QuestionGradeItem[] =
-                activeRow.attempt?.essayGrades ?? activeRow.submission?.questionGrades ?? [];
+              const existingEssayGrades = getExistingEssayGrades(activeRow);
               const found = existingEssayGrades.find((g) => g.questionId === eq.id);
               modalQuestions.push({
                 id: eq.id,
@@ -2471,7 +2578,11 @@ export function GradePanel({
                 onPrev={prevStudent ? () => setSlipId(prevStudent.id) : undefined}
                 onNext={nextStudent ? () => setSlipId(nextStudent.id) : undefined}
                 onSaveComment={(nextComment) => {
-                  onAttempt(withComment(exam, activeRow.student, activeRow.attempt, paper, nextComment));
+                  // Học sinh mới có bài nộp mà chưa có attempt thì không tạo attempt trống, chỉ ghi nhận xét vào bài nộp
+                  if (activeRow.attempt) {
+                    onAttempt(withComment(exam, activeRow.student, activeRow.attempt, paper, nextComment));
+                  }
+                  syncTeacherComment(activeRow.student.id, nextComment);
                 }}
                 onCopied={(studentId) => sentMarks.mark(`grade:${exam.id}:${studentId}`)}
                 onClose={() => setSlipId(null)}
@@ -2735,7 +2846,8 @@ type EssayDraftState = {
 };
 
 function getExistingEssayGrades(row: GradedRow | null): QuestionGradeItem[] {
-  if (!row) return [];
+  // Tự luận chưa chấm thì questionGrades có sẵn (nếu có) chỉ là bản ghi chưa duyệt, không nạp làm điểm
+  if (!row || row.essayPending) return [];
   if (row.attempt?.essayGrades && row.attempt.essayGrades.length > 0) {
     return row.attempt.essayGrades;
   }
@@ -2778,11 +2890,18 @@ function buildInitialEssayDraft(
     scores[eq.id] = found && Number.isFinite(found.score) ? formatScore(found.score) : "";
     feedbacks[eq.id] = found?.stepFeedback ?? found?.feedback ?? "";
   });
+  // Bài AI chấm mà giáo viên chưa duyệt: câu nào AI chưa có điểm thì khóa lại, buộc giáo viên chấm
+  const needsReviewMap: Record<string, boolean> = {};
+  if (row?.essayAiDraft) {
+    essayQuestions.forEach((eq) => {
+      if (scores[eq.id] === "") needsReviewMap[eq.id] = true;
+    });
+  }
   return {
     key,
     scores,
     feedbacks,
-    needsReviewMap: {},
+    needsReviewMap,
     comment: row?.attempt?.comment ?? row?.submission?.teacherComment ?? "",
     aiError: "",
     saveError: "",
@@ -2937,15 +3056,6 @@ function EssayGradingDrawer({
     });
   }
 
-  function clearNeedsReview(questionId: string) {
-    updateDraft((base) => {
-      if (!base.needsReviewMap[questionId]) return base;
-      const next = { ...base.needsReviewMap };
-      delete next[questionId];
-      return { ...base, needsReviewMap: next };
-    });
-  }
-
   async function handleSuggestWithAi() {
     if (!row || aiBusy || essayQuestions.length === 0) return;
 
@@ -3054,20 +3164,32 @@ function EssayGradingDrawer({
         gradeList.forEach((item) => {
           const matchedEq = essayQuestions.find((eq) => eq.id === item.questionId);
           if (!matchedEq) return;
-          if (item.needsReview) {
+          // Điểm thiếu, null, rỗng hoặc không phải số nghĩa là AI chưa chấm được câu này, không được coi là 0
+          const rawScore = item.score as unknown;
+          const scoreMissing =
+            rawScore === null ||
+            rawScore === undefined ||
+            typeof rawScore === "boolean" ||
+            (typeof rawScore === "string" && rawScore.trim() === "");
+          const numericScore = scoreMissing ? Number.NaN : Number(rawScore);
+          if (item.needsReview || !Number.isFinite(numericScore)) {
             nextNeedsReview[item.questionId] = true;
             nextScores[item.questionId] = "";
           } else {
             delete nextNeedsReview[item.questionId];
-            const numericScore = Number(item.score);
-            const clampedScore = Number.isFinite(numericScore)
-              ? clamp(numericScore, safeMaxScore(matchedEq.maxScore, 10))
-              : 0;
-            nextScores[item.questionId] = formatScore(clampedScore);
+            nextScores[item.questionId] = formatScore(
+              clamp(numericScore, safeMaxScore(matchedEq.maxScore, 10)),
+            );
           }
           if (typeof item.stepFeedback === "string") {
             nextFeedbacks[item.questionId] = item.stepFeedback;
           }
+        });
+
+        // Câu AI không trả kết quả mà giáo viên chưa nhập điểm thì buộc giáo viên chấm
+        essayQuestions.forEach((eq) => {
+          if (gradeList.some((item) => item.questionId === eq.id)) return;
+          if ((nextScores[eq.id] ?? "").trim() === "") nextNeedsReview[eq.id] = true;
         });
 
         const nextComment =
@@ -3111,12 +3233,34 @@ function EssayGradingDrawer({
 
     const unresolved = essayQuestions
       .map((eq, index) => ({ eq, number: index + 1 }))
-      .filter(({ eq }) => view.needsReviewMap[eq.id]);
+      .filter(({ eq }) => view.needsReviewMap[eq.id] && (view.scores[eq.id] ?? "").trim() === "");
     if (unresolved.length > 0) {
       const labels = unresolved.map(({ number }) => `câu ${number}`).join(", ");
       updateDraft((base) => ({
         ...base,
         saveError: `Còn ${labels} cần thầy cô chấm. Hãy nhập điểm cho các câu đó rồi lưu lại.`,
+      }));
+      return;
+    }
+
+    // Điểm gõ sai hoặc vượt tối đa phải báo để giáo viên sửa, không được lặng lẽ đổi thành 0 hay cắt bớt
+    const badScores: string[] = [];
+    essayQuestions.forEach((eq, index) => {
+      const typed = view.scores[eq.id] ?? "";
+      const cleaned = typed.replace(/\s/g, "").replace(",", ".");
+      if (cleaned === "") return;
+      const num = Number(cleaned);
+      const qMax = safeMaxScore(eq.maxScore, 10);
+      if (!Number.isFinite(num) || num < 0) {
+        badScores.push(`câu ${index + 1}: "${typed.trim()}" không phải điểm hợp lệ`);
+      } else if (num > qMax) {
+        badScores.push(`câu ${index + 1}: ${formatScore(num)} vượt điểm tối đa ${formatScore(qMax)}`);
+      }
+    });
+    if (badScores.length > 0) {
+      updateDraft((base) => ({
+        ...base,
+        saveError: `Hãy kiểm tra lại điểm (${badScores.join("; ")}).`,
       }));
       return;
     }
@@ -3425,7 +3569,9 @@ function EssayGradingDrawer({
                 const { answerText, photos } = extractEssayAnswerContent(row, eq.id);
                 const savedGrade = existingGrades.find((g) => g.questionId === eq.id);
                 const savedFeedbackText = savedGrade?.stepFeedback ?? savedGrade?.feedback ?? "";
-                const needsReview = Boolean(view.needsReviewMap[eq.id]);
+                // Cờ được giữ nguyên khi gõ; câu chỉ coi là cần chấm khi ô điểm đang trống, nên gõ rồi xóa trắng vẫn bị chặn
+                const needsReview =
+                  Boolean(view.needsReviewMap[eq.id]) && (view.scores[eq.id] ?? "").trim() === "";
                 const qMax = safeMaxScore(eq.maxScore, 0);
 
                 const hasSample =
@@ -3484,7 +3630,6 @@ function EssayGradingDrawer({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            clearNeedsReview(eq.id);
                             setDirty(true);
                             updateDraft((base) => ({
                               ...base,
@@ -3504,7 +3649,6 @@ function EssayGradingDrawer({
                           onFocus={() => setActiveQuestionId(eq.id)}
                           onChange={(e) => {
                             const nextVal = e.target.value;
-                            clearNeedsReview(eq.id);
                             setDirty(true);
                             updateDraft((base) => ({
                               ...base,
@@ -4224,6 +4368,54 @@ function composeSchedule(date: string, hour: string, minute: string): {
   };
 }
 
+// Ô nhập số câu: chỉ đổi số câu khi rời ô hoặc nhấn Enter, để gõ dở hay xóa bớt chữ số không làm mất đáp án đã nhập
+function CountInput({
+  value,
+  max,
+  ariaLabel,
+  onCommit,
+}: {
+  value: number;
+  max: number;
+  ariaLabel: string;
+  onCommit: (next: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+
+  useEffect(() => {
+    setText(String(value));
+  }, [value]);
+
+  function commit() {
+    const trimmed = text.trim();
+    if (trimmed === "") {
+      setText(String(value));
+      return;
+    }
+    const next = Math.max(0, Math.min(max, Math.floor(Number(trimmed))));
+    setText(String(next));
+    if (next !== value) onCommit(next);
+  }
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      aria-label={ariaLabel}
+      value={text}
+      onChange={(event) => setText(event.target.value.replace(/\D/g, "").slice(0, 3))}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+        }
+      }}
+      className="h-8 w-14 rounded-lg border border-[#E2E8F0] px-2 text-center font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+    />
+  );
+}
+
 function ExamModal({
   classId,
   initialExam,
@@ -4298,7 +4490,8 @@ function ExamModal({
   const [part1QuickText, setPart1QuickText] = useState("");
   const [showPart1Quick, setShowPart1Quick] = useState(false);
 
-  const [essay, setEssay] = useState<EssayQuestionItem[]>(() =>
+  // Sinh id đúng một lần để essay và essayMaxTexts luôn dùng chung khóa, kể cả khi đề cũ thiếu id
+  const [initialEssayItems] = useState<EssayQuestionItem[]>(() =>
     (initialExam?.essay ?? []).map((eq) => ({
       id: eq.id || newEssayQuestionId(),
       maxScore: safeMaxScore(eq.maxScore, 1),
@@ -4306,10 +4499,11 @@ function ExamModal({
       sampleSolutionImages: [...(eq.sampleSolutionImages ?? [])],
     })),
   );
+  const [essay, setEssay] = useState<EssayQuestionItem[]>(initialEssayItems);
   const [essayMaxTexts, setEssayMaxTexts] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {};
-    (initialExam?.essay ?? []).forEach((eq) => {
-      map[eq.id] = formatScore(safeMaxScore(eq.maxScore, 1));
+    initialEssayItems.forEach((eq) => {
+      map[eq.id] = formatScore(eq.maxScore);
     });
     return map;
   });
@@ -4324,6 +4518,7 @@ function ExamModal({
 
   const mountedRef = useRef(true);
   const uploadSeqRef = useRef(0);
+  const backdropDownRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -4699,8 +4894,13 @@ function ExamModal({
 
   return (
     <div
-      onClick={() => {
-        if (!isDirty) onClose();
+      onMouseDown={(event) => {
+        backdropDownRef.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        // Chỉ xử lý khi bấm xuống và nhả ra đều ở nền; đang có thay đổi thì hiện thanh xác nhận thay vì im lặng
+        if (event.target === event.currentTarget && backdropDownRef.current) requestClose();
+        backdropDownRef.current = false;
       }}
       className="fixed inset-0 z-40 flex items-center justify-center bg-[#0F172A]/50 p-0 backdrop-blur-[1px] sm:p-4"
     >
@@ -4913,13 +5113,11 @@ function ExamModal({
                 </button>
                 <label className="inline-flex items-center gap-1.5 text-[#64748B]">
                   <span>Số câu</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={50}
+                  <CountInput
+                    ariaLabel="Số câu Phần I"
                     value={part1.length}
-                    onChange={(e) => resizePart1(Number(e.target.value) || 0)}
-                    className="h-8 w-14 rounded-lg border border-[#E2E8F0] px-2 text-center font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+                    max={50}
+                    onCommit={resizePart1}
                   />
                 </label>
                 <label className="inline-flex items-center gap-1.5 text-[#64748B]">
@@ -5012,13 +5210,11 @@ function ExamModal({
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <label className="inline-flex items-center gap-1.5 text-[#64748B]">
                   <span>Số câu</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={20}
+                  <CountInput
+                    ariaLabel="Số câu Phần II"
                     value={part2.length}
-                    onChange={(e) => resizePart2(Number(e.target.value) || 0)}
-                    className="h-8 w-14 rounded-lg border border-[#E2E8F0] px-2 text-center font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+                    max={20}
+                    onCommit={resizePart2}
                   />
                 </label>
                 <label className="inline-flex items-center gap-1.5 text-[#64748B]">
@@ -5099,13 +5295,11 @@ function ExamModal({
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <label className="inline-flex items-center gap-1.5 text-[#64748B]">
                   <span>Số câu</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={20}
+                  <CountInput
+                    ariaLabel="Số câu Phần III"
                     value={part3.length}
-                    onChange={(e) => resizePart3(Number(e.target.value) || 0)}
-                    className="h-8 w-14 rounded-lg border border-[#E2E8F0] px-2 text-center font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+                    max={20}
+                    onCommit={resizePart3}
                   />
                 </label>
                 <label className="inline-flex items-center gap-1.5 text-[#64748B]">

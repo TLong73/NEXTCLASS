@@ -48,3 +48,8 @@ export function greetingForHour(hour: number) {
   if (hour < 18) return "Xin chào buổi chiều";
   return "Xin chào buổi tối";
 }
+export function honorificLabel(honorific: Honorific | null | undefined): string {
+  if (honorific === "thay") return "Thầy";
+  if (honorific === "co") return "Cô";
+  return "";
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { readGoogleAccount } from "@/lib/account";
@@ -20,6 +20,32 @@ const CLASS_TABS: { id: DemoTab; label: string }[] = [
   { id: "tuition", label: "Học phí" },
 ];
 
+interface RemoteAccount {
+  name?: string;
+  email?: string;
+  phone?: string;
+  subject?: string;
+  planTier?: "trial" | "plus" | "pro" | "plus_yearly" | "pro_yearly";
+  trialEndsAt?: string | null;
+  avatarUrl?: string;
+}
+
+function formatTeacherLabel(teacher: string, honorific?: "thay" | "co" | null): string {
+  const normalized = teacher
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^thay(?=\s+\S)/i, "Thầy")
+    .replace(/^co(?=\s+\S)/i, "Cô");
+
+  if (!normalized) return "";
+
+  const honorificText = honorific === "thay" ? "Thầy" : honorific === "co" ? "Cô" : "";
+  if (honorificText && !/^(thầy|cô|lớp)(?=\s|$)/i.test(normalized)) {
+    return `${honorificText} ${normalized}`;
+  }
+  return normalized;
+}
+
 export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTab; openClass?: boolean }) {
   const searchParams = useSearchParams();
   const room = useClassRoom();
@@ -31,9 +57,11 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
   const [focusDate, setFocusDate] = useState("");
   const [creating, setCreating] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
+  const didAutoOpenRef = useRef(false);
 
   const profile = room.state.profile;
   const teacher = profile?.teacherName || "";
+  const teacherLabel = formatTeacherLabel(teacher, profile?.honorific);
   const subject = profile?.subject || "Toán";
   const selected = room.state.classes.find((item) => item.id === activeClassId) ?? null;
   const students = selected ? room.studentsFor(selected.id) : [];
@@ -43,58 +71,92 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
   useEffect(() => {
     if (!room.ready) return;
     let cancel = false;
-    void (async () => {
-      const response = await fetch("/api/account");
-      const remote = response.ok
-        ? ((await response.json()) as {
-            name?: string;
-            email?: string;
-            phone?: string;
-            subject?: string;
-            planTier?: "trial" | "plus" | "pro" | "plus_yearly" | "pro_yearly";
-            trialEndsAt?: string | null;
-            avatarUrl?: string;
-          })
-        : null;
-      const google = remote ? null : await readGoogleAccount();
-      if (cancel) return;
-      const current = room.state.profile;
-      const name = remote?.name || google?.name || "";
-      if (name) {
-        const trialStartedAt = remote?.trialEndsAt
-          ? new Date(new Date(remote.trialEndsAt).getTime() - 30 * 24 * 60 * 60 * 1000).toISOString()
-          : current?.trialStartedAt;
-        const same =
-          current?.teacherName === name &&
-          current.email === (remote?.email || google?.email) &&
-          current.subject === (remote?.subject || current.subject) &&
-          current.planTier === (remote?.planTier || current.planTier) &&
-          current.trialStartedAt === trialStartedAt;
-        if (!same) {
-          room.setProfile({
-            teacherName: name,
-            subject: remote?.subject || current?.subject || "Toán",
-            honorific: current?.honorific ?? detectHonorific(name) ?? undefined,
-            email: remote?.email || google?.email,
-            phone: remote?.phone,
-            planTier: remote?.planTier || current?.planTier,
-            trialStartedAt,
-            avatarUrl: remote?.avatarUrl || google?.avatarUrl,
-          });
-        }
-      }
+    const controller = new AbortController();
 
-      setAuthChecked(true);
+    void (async () => {
+      try {
+        let remote: RemoteAccount | null = null;
+        try {
+          const response = await fetch("/api/account", { signal: controller.signal });
+          if (response.ok) {
+            remote = (await response.json().catch(() => null)) as RemoteAccount | null;
+          }
+        } catch {
+          remote = null;
+        }
+
+        let google: Awaited<ReturnType<typeof readGoogleAccount>> | null = null;
+        if (!remote?.name && !cancel) {
+          try {
+            google = await readGoogleAccount();
+          } catch {
+            google = null;
+          }
+        }
+
+        if (cancel) return;
+        const current = room.state.profile;
+        const name = remote?.name || google?.name || "";
+        if (name) {
+          const parsedTrialEnd = remote?.trialEndsAt
+            ? new Date(remote.trialEndsAt).getTime()
+            : Number.NaN;
+          const trialStartedAt = Number.isFinite(parsedTrialEnd)
+            ? new Date(parsedTrialEnd - 30 * 24 * 60 * 60 * 1000).toISOString()
+            : current?.trialStartedAt;
+
+          const nextSubject = remote?.subject || current?.subject || "Toán";
+          const nextHonorific = current?.honorific ?? detectHonorific(name) ?? undefined;
+          const nextEmail = remote?.email || google?.email || current?.email;
+          const nextPhone = remote?.phone ?? current?.phone;
+          const nextPlanTier = remote?.planTier || current?.planTier;
+          const nextAvatarUrl = remote?.avatarUrl || google?.avatarUrl || current?.avatarUrl;
+
+          const same =
+            current?.teacherName === name &&
+            current?.email === nextEmail &&
+            current?.subject === nextSubject &&
+            current?.phone === nextPhone &&
+            current?.planTier === nextPlanTier &&
+            current?.trialStartedAt === trialStartedAt &&
+            current?.avatarUrl === nextAvatarUrl &&
+            current?.honorific === nextHonorific;
+
+          if (!same) {
+            room.setProfile({
+              teacherName: name,
+              subject: nextSubject,
+              honorific: nextHonorific,
+              email: nextEmail,
+              phone: nextPhone,
+              planTier: nextPlanTier,
+              trialStartedAt,
+              avatarUrl: nextAvatarUrl,
+            });
+          }
+        }
+      } finally {
+        if (!cancel) setAuthChecked(true);
+      }
     })();
+
     return () => {
       cancel = true;
+      controller.abort();
     };
   }, [room.ready]);
 
   useEffect(() => {
-    if (!openClass || !room.ready || activeClassId) return;
+    if (!openClass || !room.ready || didAutoOpenRef.current) return;
+    if (activeClassId) {
+      didAutoOpenRef.current = true;
+      return;
+    }
     const first = room.state.classes[0];
-    if (first) setActiveClassId(first.id);
+    if (first) {
+      didAutoOpenRef.current = true;
+      setActiveClassId(first.id);
+    }
   }, [openClass, room.ready, room.state.classes, activeClassId]);
 
   useEffect(() => {
@@ -275,13 +337,14 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
                   classId={selected.id}
                   classLabel={selected.name}
                   subject={subject}
-                  teacher={teacher}
+                  teacher={teacherLabel}
                   students={students}
                   exams={room.state.exams.filter((item) => item.classId === selected.id)}
                   attempts={room.state.attempts.filter((item) => item.classId === selected.id)}
                   viewMode={gradeView}
                   onViewModeChange={setGradeView}
                   onSaveExam={room.saveExam}
+                  onDeleteExam={room.deleteExam}
                   onExamAccess={room.setExamAccess}
                   onAttempt={room.addAttempt}
                 />
@@ -307,7 +370,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
                   classId={selected.id}
                   classes={room.state.classes}
                   onSaveClass={room.saveClass}
-                  teacher={teacher}
+                  teacher={teacherLabel}
                   attendance={room.state.attendance}
                   students={students}
                   payments={room.state.payments}

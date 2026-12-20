@@ -106,7 +106,6 @@ interface ExtendedQuestion {
   assigned?: boolean;
   isAssigned?: boolean;
   enabled?: boolean;
-  correctCount?: number;
   assignedCount?: number;
   totalQuestions?: number;
 }
@@ -121,6 +120,7 @@ interface ExtendedQuestionGrade {
   correctCount?: number;
   assignedCount?: number;
   totalQuestions?: number;
+  stepFeedback?: string;
 }
 
 type ExtendedExam = Exam & {
@@ -201,6 +201,7 @@ export function ScoreReportModal({
   const activeKeyRef = useRef<string>(studentKey);
   const commentRef = useRef<string>(comment);
   const lastSavedRef = useRef<string>(sanitizeComment(submission.teacherComment));
+  const editVersionRef = useRef<number>(0);
   const onSaveCommentRef = useRef(onSaveComment);
   const onCloseRef = useRef(onClose);
   const saveTimerRef = useRef<number | null>(null);
@@ -230,32 +231,27 @@ export function ScoreReportModal({
     }
   }, [clearPendingSave]);
 
-  // Chỉ reset khi chuyển sang học sinh hoặc đề khác — tránh nuốt ký tự khi parent re-render
+  // Chỉ reset khi chuyển sang học sinh hoặc đề khác — tránh nuốt ký tự khi parent re-render.
+  // Cleanup chạy trước effect của render mới nên flushComment() luôn lưu đúng cho HS cũ.
   useEffect(() => {
-    clearPendingSave();
-    if (aiAbortRef.current) {
-      aiAbortRef.current.abort();
-      aiAbortRef.current = null;
-    }
     activeKeyRef.current = studentKey;
+    editVersionRef.current += 1;
     setAiBusy(false);
     setAiError("");
     const next = sanitizeComment(submission.teacherComment);
     commentRef.current = next;
     lastSavedRef.current = next;
     setCommentDraft({ key: studentKey, value: next });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studentKey]);
 
-  useEffect(() => {
     return () => {
-      clearPendingSave();
+      flushComment();
       if (aiAbortRef.current) {
         aiAbortRef.current.abort();
         aiAbortRef.current = null;
       }
     };
-  }, [clearPendingSave]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [studentKey, flushComment]);
 
   // Không phụ thuộc onSaveComment để tránh parent re-render làm reset timer debounce
   useEffect(() => {
@@ -295,8 +291,8 @@ export function ScoreReportModal({
     [themeId],
   );
 
-  // Chỉ lấy các câu/mục thuộc danh sách được giao bài và gộp gọn các câu cùng phần thành 1 dòng
-  const detailItems = useMemo(() => {
+  // Lọc dùng chung cho cả phần hiển thị từng phần lẫn payload gửi AI
+  const { detailItems, aiParts } = useMemo(() => {
     const extExam = exam as ExtendedExam;
     const extSub = submission as ExtendedSubmission;
     const allQuestions = (extExam.questions ?? []) as ExtendedQuestion[];
@@ -309,10 +305,12 @@ export function ScoreReportModal({
           ? new Set(extExam.assignedQuestionIds)
           : null;
 
-    const validGrades = grades.filter(
-      (g) => g.assigned !== false && g.isAssigned !== false && g.graded !== false,
-    );
-    const gradedMap = new Map(validGrades.map((g) => [g.questionId, g]));
+    // Giữ lại cả các mục graded === false để xử lý nhất quán (hiện "Chờ chấm" thay vì ẩn hoặc ép về 0)
+    const assignedGradeMap = new Map<string, ExtendedQuestionGrade>();
+    for (const g of grades) {
+      if (g.assigned === false || g.isAssigned === false) continue;
+      assignedGradeMap.set(g.questionId, g);
+    }
 
     const assignedQuestions = allQuestions.filter((q) => {
       if (q.assigned === false || q.isAssigned === false || q.enabled === false) {
@@ -321,68 +319,183 @@ export function ScoreReportModal({
       if (explicitAssignedIds) {
         return explicitAssignedIds.has(q.id);
       }
-      if (gradedMap.size > 0) {
-        return gradedMap.has(q.id);
+      if (assignedGradeMap.size > 0) {
+        return assignedGradeMap.has(q.id);
       }
       return Number(q.maxScore) > 0;
     });
 
-    const grouped = new Map<
-      string,
-      { id: string; label: string; numerator: number; denominator: number; earnedScore: number }
-    >();
+    interface RawEntry {
+      id: string;
+      label: string;
+      pending: boolean;
+      hasCount: boolean;
+      correctCount: number;
+      totalCount: number;
+      earnedScore: number;
+      maxScore: number;
+    }
+
+    const rawEntries: RawEntry[] = [];
+    const nextAiParts: {
+      title: string;
+      score: number;
+      maxScore?: number;
+      note?: string;
+    }[] = [];
 
     assignedQuestions.forEach((q, idx) => {
-      const matched = gradedMap.get(q.id);
+      const matched = assignedGradeMap.get(q.id);
+      const isPending = matched
+        ? matched.graded === false
+        : explicitAssignedIds !== null && assignedGradeMap.size > 0;
+
       const label = normalizeSectionLabel(q.title, idx);
-      const earnedScore = Number(matched?.score) || 0;
+      const earnedScore =
+        !isPending && typeof matched?.score === "number" && Number.isFinite(matched.score)
+          ? matched.score
+          : 0;
+      const maxScore = Number(matched?.maxScore ?? q.maxScore) || 0;
 
-      const numerator =
-        typeof matched?.correctCount === "number"
-          ? matched.correctCount
-          : typeof q.correctCount === "number"
-            ? q.correctCount
-            : earnedScore;
-
-      const denominator =
-        typeof matched?.assignedCount === "number"
+      const countDen =
+        typeof matched?.assignedCount === "number" && Number.isFinite(matched.assignedCount)
           ? matched.assignedCount
-          : typeof matched?.totalQuestions === "number"
+          : typeof matched?.totalQuestions === "number" && Number.isFinite(matched.totalQuestions)
             ? matched.totalQuestions
-            : typeof q.assignedCount === "number"
+            : typeof q.assignedCount === "number" && Number.isFinite(q.assignedCount)
               ? q.assignedCount
-              : typeof q.totalQuestions === "number"
+              : typeof q.totalQuestions === "number" && Number.isFinite(q.totalQuestions)
                 ? q.totalQuestions
-                : Number(matched?.maxScore ?? q.maxScore) || 0;
+                : 0;
 
-      if (denominator <= 0) return;
+      // Chỉ đọc correctCount từ bản ghi bài làm của học sinh, không đọc từ object đề
+      const hasCount =
+        !isPending &&
+        typeof matched?.correctCount === "number" &&
+        Number.isFinite(matched.correctCount) &&
+        countDen > 0;
 
-      const existing = grouped.get(label);
-      if (existing) {
-        existing.numerator = Math.round((existing.numerator + numerator) * 100) / 100;
-        existing.denominator = Math.round((existing.denominator + denominator) * 100) / 100;
-        existing.earnedScore = Math.round((existing.earnedScore + earnedScore) * 100) / 100;
-      } else {
-        grouped.set(label, {
-          id: q.id,
-          label,
-          numerator,
-          denominator,
-          earnedScore,
+      if (!isPending && (maxScore > 0 || hasCount)) {
+        nextAiParts.push({
+          title: q.title || label,
+          score: earnedScore,
+          maxScore: matched?.maxScore ?? q.maxScore,
+          note: matched?.stepFeedback,
         });
       }
+
+      if (!isPending && !hasCount && maxScore <= 0) return;
+
+      rawEntries.push({
+        id: q.id,
+        label,
+        pending: isPending,
+        hasCount,
+        correctCount: hasCount ? matched!.correctCount! : 0,
+        totalCount: hasCount ? countDen : 0,
+        earnedScore,
+        maxScore: maxScore > 0 ? maxScore : 0,
+      });
     });
 
-    return Array.from(grouped.values());
+    const groupedMap = new Map<string, RawEntry[]>();
+    for (const entry of rawEntries) {
+      const bucket = groupedMap.get(entry.label);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        groupedMap.set(entry.label, [entry]);
+      }
+    }
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const items: { id: string; label: string; value: string; isPendingOnly: boolean }[] = [];
+
+    for (const [label, entries] of groupedMap.entries()) {
+      const gradedEntries = entries.filter((e) => !e.pending);
+      const hasPending = entries.some((e) => e.pending);
+
+      if (gradedEntries.length === 0) {
+        items.push({
+          id: entries[0].id,
+          label,
+          value: "Chờ chấm",
+          isPendingOnly: true,
+        });
+        continue;
+      }
+
+      const allGradedHaveCount = gradedEntries.every((e) => e.hasCount);
+      const allGradedHaveScoreMax = gradedEntries.every((e) => e.maxScore > 0);
+      const pendingSuffix = hasPending ? " · chờ chấm" : "";
+
+      if (allGradedHaveCount) {
+        const num = round2(gradedEntries.reduce((s, e) => s + e.correctCount, 0));
+        const den = round2(gradedEntries.reduce((s, e) => s + e.totalCount, 0));
+        items.push({
+          id: entries[0].id,
+          label,
+          value: `${formatScore(num)}/${formatScore(den)} câu${pendingSuffix}`,
+          isPendingOnly: false,
+        });
+      } else if (allGradedHaveScoreMax) {
+        const num = round2(gradedEntries.reduce((s, e) => s + e.earnedScore, 0));
+        const den = round2(entries.reduce((s, e) => s + e.maxScore, 0));
+        items.push({
+          id: entries[0].id,
+          label,
+          value: `${formatScore(num)}/${formatScore(den)} đ${pendingSuffix}`,
+          isPendingOnly: false,
+        });
+      } else {
+        // Trộn giữa mục chỉ có số câu và mục chỉ có điểm: tách riêng để không cộng lẫn đơn vị
+        const countEntries = gradedEntries.filter((e) => e.hasCount);
+        const scoreEntries = gradedEntries.filter((e) => !e.hasCount && e.maxScore > 0);
+        if (countEntries.length > 0) {
+          const num = round2(countEntries.reduce((s, e) => s + e.correctCount, 0));
+          const den = round2(countEntries.reduce((s, e) => s + e.totalCount, 0));
+          items.push({
+            id: `${entries[0].id}-count`,
+            label,
+            value: `${formatScore(num)}/${formatScore(den)} câu`,
+            isPendingOnly: false,
+          });
+        }
+        if (scoreEntries.length > 0) {
+          const num = round2(scoreEntries.reduce((s, e) => s + e.earnedScore, 0));
+          const den = round2(scoreEntries.reduce((s, e) => s + e.maxScore, 0));
+          items.push({
+            id: `${entries[0].id}-score`,
+            label: countEntries.length > 0 ? `${label} (điểm)` : label,
+            value: `${formatScore(num)}/${formatScore(den)} đ`,
+            isPendingOnly: false,
+          });
+        }
+        if (hasPending) {
+          items.push({
+            id: `${entries[0].id}-pending`,
+            label:
+              countEntries.length > 0 || scoreEntries.length > 0
+                ? `${label} (chưa chấm)`
+                : label,
+            value: "Chờ chấm",
+            isPendingOnly: true,
+          });
+        }
+      }
+    }
+
+    return { detailItems: items, aiParts: nextAiParts };
   }, [exam, submission]);
 
+  // Ưu tiên submission.totalScore để khớp tuyệt đối với bảng điểm & thứ hạng bên ngoài
   const earnedTotalScore = useMemo(() => {
-    if (detailItems.length > 0) {
-      const sum = detailItems.reduce((acc, item) => acc + (Number(item.earnedScore) || 0), 0);
-      return Math.max(0, Math.round(sum * 100) / 100);
+    if (typeof submission.totalScore === "number" && Number.isFinite(submission.totalScore)) {
+      return Math.max(0, Math.round(submission.totalScore * 100) / 100);
     }
-    return Math.max(0, Math.round((Number(submission.totalScore) || 0) * 100) / 100);
-  }, [detailItems, submission.totalScore]);
+    const gradedSum = aiParts.reduce((acc, part) => acc + (Number(part.score) || 0), 0);
+    return Math.max(0, Math.round(gradedSum * 100) / 100);
+  }, [submission.totalScore, aiParts]);
 
   async function writeComment(rewrite: boolean) {
     if (aiBusy) return;
@@ -392,6 +505,7 @@ export function ScoreReportModal({
     const controller = new AbortController();
     aiAbortRef.current = controller;
     const requestKey = studentKey;
+    const versionAtStart = editVersionRef.current;
 
     setAiBusy(true);
     setAiError("");
@@ -411,23 +525,25 @@ export function ScoreReportModal({
           examFileUrl: exam.examFileUrl,
           missed,
           essayComment: commentRef.current.trim(),
-          parts: submission.questionGrades.map((grade) => ({
-            title: exam.questions.find((item) => item.id === grade.questionId)?.title ?? "Phần",
-            score: grade.score,
-            maxScore: grade.maxScore,
-            note: grade.stepFeedback,
-          })),
+          parts: aiParts,
         }),
       });
       const data = (await response.json().catch(() => ({}))) as {
         comment?: string;
         error?: string;
       };
-      if (controller.signal.aborted || activeKeyRef.current !== requestKey) return;
+      if (
+        controller.signal.aborted ||
+        activeKeyRef.current !== requestKey ||
+        editVersionRef.current !== versionAtStart
+      ) {
+        return;
+      }
       if (!response.ok || !data.comment?.trim()) {
         setAiError(data.error || "Chưa viết được nhận xét.");
         return;
       }
+      clearPendingSave();
       const nextComment = data.comment.trim();
       commentRef.current = nextComment;
       setCommentDraft({ key: requestKey, value: nextComment });
@@ -463,7 +579,7 @@ export function ScoreReportModal({
   const headerTopLabel = useMemo(() => {
     const roomPart = cleanRoomName ? `Lớp ${cleanRoomName}` : "";
     if (roomPart && displayTeacher) {
-      if (cleanRoomName.toLowerCase().includes(displayTeacher.toLowerCase())) {
+      if (containsWholePhrase(cleanRoomName, displayTeacher)) {
         return roomPart;
       }
       return `${roomPart} - ${displayTeacher}`;
@@ -584,7 +700,8 @@ export function ScoreReportModal({
                           <Line
                             key={item.id}
                             label={item.label}
-                            value={`${formatScore(item.numerator)}/${formatScore(item.denominator)}`}
+                            value={item.value}
+                            muted={item.isPendingOnly}
                             isLast={idx === detailItems.length - 1}
                           />
                         ))}
@@ -593,7 +710,7 @@ export function ScoreReportModal({
                   </>
                 ) : null}
 
-                {/* Khối Điểm tổng kết — chỉ hiển thị điểm làm được, số nguyên không kèm ,00 */}
+                {/* Khối Điểm tổng kết — số nguyên không kèm ,00 */}
                 <div
                   className="mx-4 mt-2.5 rounded-2xl px-4 py-2.5 text-center text-white"
                   style={{ background: theme.totalGrad }}
@@ -766,14 +883,16 @@ export function ScoreReportModal({
             <textarea
               rows={3}
               aria-label="Nhận xét của giáo viên"
+              disabled={aiBusy}
               value={comment}
               onChange={(event) => {
+                editVersionRef.current += 1;
                 const nextVal = event.target.value;
                 commentRef.current = nextVal;
                 setCommentDraft({ key: studentKey, value: nextVal });
               }}
               onBlur={flushComment}
-              className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#2563EB]"
+              className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#2563EB] disabled:cursor-not-allowed disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
             />
             {aiError ? <p className="mt-1 text-xs font-semibold text-[#B91C1C]">{aiError}</p> : null}
           </div>
@@ -847,10 +966,12 @@ function DotGrid({ className }: { className: string }) {
 function Line({
   label,
   value,
+  muted = false,
   isLast = false,
 }: {
   label: string;
   value: string;
+  muted?: boolean;
   isLast?: boolean;
 }) {
   return (
@@ -860,7 +981,11 @@ function Line({
       }`}
     >
       <dt className="min-w-0 truncate font-semibold text-[#1E293B]">{label}</dt>
-      <dd className="shrink-0 text-right font-heading font-extrabold text-[#0F172A] tabular-nums">
+      <dd
+        className={`shrink-0 text-right font-heading tabular-nums ${
+          muted ? "text-[12px] font-semibold text-[#64748B]" : "font-extrabold text-[#0F172A]"
+        }`}
+      >
         {value}
       </dd>
     </div>
@@ -880,18 +1005,56 @@ function resolveTeacherShortLabel(teacherName?: string): string {
   return (teacherName ?? "").trim();
 }
 
+function containsWholePhrase(text: string, phrase: string): boolean {
+  const escaped = phrase.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!escaped) return false;
+  const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}])(${escaped})(?:$|[^\\p{L}\\p{N}])`, "iu");
+  return pattern.test(text);
+}
+
+function toRoman(num: number): string {
+  if (!Number.isInteger(num) || num <= 0) return String(num);
+  const map: [number, string][] = [
+    [10, "X"],
+    [9, "IX"],
+    [5, "V"],
+    [4, "IV"],
+    [1, "I"],
+  ];
+  let remaining = num;
+  let result = "";
+  for (const [value, symbol] of map) {
+    while (remaining >= value) {
+      result += symbol;
+      remaining -= value;
+    }
+  }
+  return result;
+}
+
 function normalizeSectionLabel(rawTitle: string, index: number): string {
-  const clean = rawTitle.replace(/^câu\s*\d+\s*·\s*/i, "").trim();
-  if (/^phần\s+/i.test(clean)) return clean;
+  const clean = rawTitle
+    .replace(/^câu\s*\d+\s*[·:\-–.]\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const sectionMatch = clean.match(/^phần\s+([ivx]+|\d+)\s*([·:\-–.]\s*(.*))?$/i);
+  if (sectionMatch) {
+    const rawNum = sectionMatch[1].toUpperCase();
+    const num = /^\d+$/.test(rawNum) ? toRoman(Number(rawNum)) : rawNum;
+    const rest = (sectionMatch[3] ?? "").trim();
+    if (!rest) return `Phần ${num}`;
+    const normalizedRest = rest.replace(/đúng\s*\/\s*sai/gi, "Đúng / Sai");
+    return `Phần ${num} · ${normalizedRest}`;
+  }
 
   const lower = clean.toLowerCase();
-  if (lower.includes("trắc nghiệm")) return "Phần I · Trắc nghiệm";
   if (lower.includes("đúng") && lower.includes("sai")) return "Phần II · Đúng / Sai";
   if (lower.includes("trả lời ngắn")) return "Phần III · Trả lời ngắn";
   if (lower.includes("tự luận")) return "Phần IV · Tự luận";
+  if (lower.includes("trắc nghiệm")) return "Phần I · Trắc nghiệm";
 
-  const numerals = ["I", "II", "III", "IV", "V"];
-  return `Phần ${numerals[index] ?? index + 1} · ${clean}`;
+  return `Phần ${toRoman(index + 1)} · ${clean}`;
 }
 
 function formatScore(value: number): string {
@@ -901,14 +1064,37 @@ function formatScore(value: number): string {
   return rounded.toFixed(2).replace(/\.?0+$/, "").replace(".", ",");
 }
 
-function formatViDate(iso: string): string {
-  const [year, month, day] = iso.split("-");
-  if (!year || !month || !day) return iso;
+function formatDateInVietnam(date: Date): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(date);
+  const day = parts.find((part) => part.type === "day")?.value ?? "";
+  const month = parts.find((part) => part.type === "month")?.value ?? "";
+  const year = parts.find((part) => part.type === "year")?.value ?? "";
   return `${day}/${month}/${year}`;
 }
 
+function formatViDate(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [year, month, day] = trimmed.split("-");
+    return `${day}/${month}/${year}`;
+  }
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    return formatDateInVietnam(parsed);
+  }
+  const datePart = trimmed.slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
+    const [year, month, day] = datePart.split("-");
+    return `${day}/${month}/${year}`;
+  }
+  return trimmed;
+}
+
 function formatTodayVi(): string {
-  const date = new Date();
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()}`;
+  return formatDateInVietnam(new Date());
 }
