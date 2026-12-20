@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { readGoogleAccount } from "@/lib/account";
 import { MenuSelect } from "@/components/ui/MenuSelect";
-import { canUseGrade, localISODate, useClassRoom, type DemoTab } from "@/lib/classStore";
+import { canUseGrade, useClassRoom, type DemoTab } from "@/lib/classStore";
 import { detectHonorific } from "@/lib/honorific";
 import { DemoHeader } from "@/components/demo/DemoHeader";
 import { ClassFormModal, ClassroomBoard } from "@/components/demo/ClassroomBoard";
@@ -13,16 +13,6 @@ import { GradePanel } from "@/components/demo/GradePanel";
 import { TuitionMonthSummary } from "@/components/demo/TuitionMonthSummary";
 import { TuitionPanel } from "@/components/demo/TuitionPanel";
 import { HelpDialog, OnboardingCoach, UpgradeCard, WelcomeModal } from "@/components/demo/WorkspaceChrome";
-
-function dateForWeekday(weekday: number) {
-  const date = new Date();
-  const current = date.getDay() === 0 ? 7 : date.getDay();
-  let delta = weekday - current;
-  if (delta > 3) delta -= 7;
-  if (delta < -3) delta += 7;
-  date.setDate(date.getDate() + delta);
-  return localISODate(date);
-}
 
 const CLASS_TABS: { id: DemoTab; label: string }[] = [
   { id: "classroom", label: "Danh sách lớp" },
@@ -110,14 +100,15 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
   useEffect(() => {
     if (activeClassId && !room.state.classes.some((item) => item.id === activeClassId)) {
       setActiveClassId(null);
+      setFocusDate("");
       setGradeView("archive");
     }
   }, [room.state.classes, activeClassId]);
 
   if (!room.ready) return <div className="min-h-screen bg-[#F1F5F9]" />;
 
-  function handleSelectClass(nextClassId: string, weekday?: number) {
-    if (typeof weekday === "number") setFocusDate(dateForWeekday(weekday));
+  function handleSelectClass(nextClassId: string, dateIso?: string) {
+    setFocusDate(dateIso || "");
     setActiveClassId(nextClassId);
     setTab("classroom");
     setGradeView("archive");
@@ -129,6 +120,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
       setCreating(true);
       return;
     }
+    setFocusDate("");
     setActiveClassId(target.id);
     setTab(nextTab);
     setGradeView("archive");
@@ -140,6 +132,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
       return;
     }
     setActiveClassId(null);
+    setFocusDate("");
     setGradeView("archive");
   }
 
@@ -153,6 +146,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
         avatarUrl={profile?.avatarUrl}
         onHome={() => {
           setActiveClassId(null);
+          setFocusDate("");
           setGradeView("archive");
         }}
         onHelp={() => setHelpOpen(true)}
@@ -182,6 +176,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
               payments={room.state.payments}
               paymentSetup={room.state.paymentSetup}
               onOpenClass={(classId) => {
+                setFocusDate("");
                 setActiveClassId(classId);
                 setTab("tuition");
                 setGradeView("archive");
@@ -211,6 +206,9 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
                     className="w-64 max-w-[70vw]"
                     value={selected.id}
                     onChange={(nextClassId) => {
+                      if (nextClassId !== activeClassId) {
+                        setFocusDate("");
+                      }
                       setActiveClassId(nextClassId);
                       setGradeView("archive");
                     }}
@@ -331,7 +329,9 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
           onSave={(next) => {
             room.saveClass(next);
             setCreating(false);
+            setFocusDate("");
             setActiveClassId(next.id);
+            setTab("classroom");
             setGradeView("archive");
           }}
         />

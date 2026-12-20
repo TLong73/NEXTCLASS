@@ -82,8 +82,10 @@ function parseIso(iso: string) {
 }
 
 function toIso(date: Date) {
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 10);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function formatShortDate(iso: string) {
@@ -172,13 +174,27 @@ export function ClassroomBoard({
   onMarkAll?: (classId: string, date: string, studentIds: string[]) => void;
   embedded?: boolean;
   focusDate?: string;
-  onSelectClass?: (classId: string, weekday?: number) => void;
+  onSelectClass?: (classId: string, dateIso?: string) => void;
 }) {
   const [quickCreate, setQuickCreate] = useState<{ weekday?: number; slot?: TimeSlot } | null>(null);
   const [editingRoom, setEditingRoom] = useState<ClassRoom | null>(null);
   const [weekOffset, setWeekOffset] = useState(0);
 
   const embeddedRoom = embedded ? classes[0] : null;
+  const weekDays = useMemo(() => getWeekDays(weekOffset), [weekOffset]);
+  const weekRangeLabel = `${weekDays[0].shortDate} – ${weekDays[6].shortDate}`;
+
+  const unscheduledRooms = useMemo(
+    () =>
+      classes
+        .map((room, roomIndex) => ({
+          room,
+          roomIndex,
+          count: students.filter((student) => student.classId === room.id).length,
+        }))
+        .filter(({ room }) => room.sessions.length === 0),
+    [classes, students],
+  );
 
   if (embeddedRoom) {
     return (
@@ -194,21 +210,6 @@ export function ClassroomBoard({
       />
     );
   }
-
-  const weekDays = useMemo(() => getWeekDays(weekOffset), [weekOffset]);
-  const weekRangeLabel = `${weekDays[0].shortDate} – ${weekDays[6].shortDate}`;
-
-  const unscheduledRooms = useMemo(
-    () =>
-      classes
-        .map((room, roomIndex) => ({
-          room,
-          roomIndex,
-          count: students.filter((student) => student.classId === room.id).length,
-        }))
-        .filter(({ room }) => room.sessions.length === 0),
-    [classes, students],
-  );
 
   function handleDeleteRoom(classId: string) {
     onDeleteClass?.(classId);
@@ -331,7 +332,7 @@ export function ClassroomBoard({
           onSave={(room) => {
             onSaveClass(room);
             setQuickCreate(null);
-            onSelectClass?.(room.id, room.sessions[0]?.weekday);
+            onSelectClass?.(room.id);
           }}
         />
       ) : null}
@@ -394,7 +395,7 @@ function WeekBoard({
   students: StoredStudent[];
   attendance: Record<string, TodayStatus>;
   weekDays: ReturnType<typeof getWeekDays>;
-  onSelect?: (classId: string, weekday?: number) => void;
+  onSelect?: (classId: string, dateIso?: string) => void;
   onEdit?: (room: ClassRoom) => void;
 }) {
   const todayDay = weekDays.find((day) => day.isToday)?.id ?? 1;
@@ -468,11 +469,11 @@ function WeekBoard({
                   key={`${room.id}-${session.weekday}`}
                   role="button"
                   tabIndex={0}
-                  onClick={() => onSelect?.(room.id, session.weekday)}
+                  onClick={() => onSelect?.(room.id, activeMobileDay.iso)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      onSelect?.(room.id, session.weekday);
+                      onSelect?.(room.id, activeMobileDay.iso);
                     }
                   }}
                   className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white p-3.5 text-left shadow-2xs transition hover:border-[#2563EB]"
@@ -602,11 +603,11 @@ function WeekBoard({
                             key={`${room.id}-${session.weekday}-${session.start}`}
                             role="button"
                             tabIndex={0}
-                            onClick={() => onSelect?.(room.id, session.weekday)}
+                            onClick={() => onSelect?.(room.id, day.iso)}
                             onKeyDown={(event) => {
                               if (event.key === "Enter" || event.key === " ") {
                                 event.preventDefault();
-                                onSelect?.(room.id, session.weekday);
+                                onSelect?.(room.id, day.iso);
                               }
                             }}
                             className="group relative flex w-full cursor-pointer flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white px-2.5 py-2 text-left shadow-2xs transition hover:-translate-y-0.5 hover:border-[#2563EB] hover:shadow-md"
@@ -705,8 +706,8 @@ function ClassHome({
   const todayIso = localISODate();
   const [date, setDate] = useState(() => focusDate || todayIso);
   useEffect(() => {
-    if (focusDate) setDate(focusDate);
-  }, [focusDate]);
+    setDate(focusDate || todayIso);
+  }, [room.id, focusDate, todayIso]);
 
   const [query, setQuery] = useState("");
   const [addModalTab, setAddModalTab] = useState<"single" | "paste" | null>(null);

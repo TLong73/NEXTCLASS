@@ -181,91 +181,114 @@ export function ScoreReportModal({
 }: ScoreReportModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const { frameRef, scale } = usePreviewScale(440);
+  const studentKey = `${submission.examId}:${submission.studentId}`;
 
   const [themeId, setThemeId] = useState<string>("blue");
   const [showRank, setShowRank] = useState<boolean>(true);
   const [showBreakdown, setShowBreakdown] = useState<boolean>(true);
-  const [comment, setComment] = useState<string>(() =>
-    sanitizeComment(submission.teacherComment),
-  );
+  const [commentDraft, setCommentDraft] = useState<{ key: string; value: string }>(() => ({
+    key: studentKey,
+    value: sanitizeComment(submission.teacherComment),
+  }));
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState("");
 
+  const comment =
+    commentDraft.key === studentKey
+      ? commentDraft.value
+      : sanitizeComment(submission.teacherComment);
+
+  const activeKeyRef = useRef<string>(studentKey);
+  const commentRef = useRef<string>(comment);
   const lastSavedRef = useRef<string>(sanitizeComment(submission.teacherComment));
+  const onSaveCommentRef = useRef(onSaveComment);
+  const onCloseRef = useRef(onClose);
+  const saveTimerRef = useRef<number | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    const next = sanitizeComment(submission.teacherComment);
-    setComment(next);
-    lastSavedRef.current = next;
-  }, [submission.studentId, submission.examId, submission.teacherComment]);
+    onSaveCommentRef.current = onSaveComment;
+  }, [onSaveComment]);
 
   useEffect(() => {
-    const trimmed = comment.trim();
-    if (trimmed === lastSavedRef.current) return;
-    const timer = window.setTimeout(() => {
-      onSaveComment?.(trimmed);
-      lastSavedRef.current = trimmed;
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [comment, onSaveComment]);
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  const clearPendingSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
 
   const flushComment = useCallback(() => {
-    const trimmed = comment.trim();
+    clearPendingSave();
+    const trimmed = commentRef.current.trim();
     if (trimmed !== lastSavedRef.current) {
-      onSaveComment?.(trimmed);
+      onSaveCommentRef.current?.(trimmed);
       lastSavedRef.current = trimmed;
     }
-  }, [comment, onSaveComment]);
+  }, [clearPendingSave]);
 
-  async function writeComment(rewrite: boolean) {
-    setAiBusy(true);
-    setAiError("");
-    try {
-      const response = await fetch("/api/ai/generate-comment", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          studentName,
-          className: classNameLabel,
-          examTitle: exam.title,
-          totalScore: submission.totalScore,
-          rank,
-          totalRanked,
-          rewrite,
-          examFileUrl: exam.examFileUrl,
-          missed,
-          essayComment: comment,
-          parts: submission.questionGrades.map((grade) => ({
-            title: exam.questions.find((item) => item.id === grade.questionId)?.title ?? "Phần",
-            score: grade.score,
-            maxScore: grade.maxScore,
-            note: grade.stepFeedback,
-          })),
-        }),
-      });
-      const data = (await response.json()) as { comment?: string; error?: string };
-      if (!response.ok || !data.comment) {
-        setAiError(data.error || "Chưa viết được nhận xét.");
-        return;
-      }
-      setComment(data.comment);
-    } catch {
-      setAiError("Chưa viết được nhận xét.");
-    } finally {
-      setAiBusy(false);
+  // Chỉ reset khi chuyển sang học sinh hoặc đề khác — tránh nuốt ký tự khi parent re-render
+  useEffect(() => {
+    clearPendingSave();
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+      aiAbortRef.current = null;
     }
-  }
+    activeKeyRef.current = studentKey;
+    setAiBusy(false);
+    setAiError("");
+    const next = sanitizeComment(submission.teacherComment);
+    commentRef.current = next;
+    lastSavedRef.current = next;
+    setCommentDraft({ key: studentKey, value: next });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [studentKey]);
+
+  useEffect(() => {
+    return () => {
+      clearPendingSave();
+      if (aiAbortRef.current) {
+        aiAbortRef.current.abort();
+        aiAbortRef.current = null;
+      }
+    };
+  }, [clearPendingSave]);
+
+  // Không phụ thuộc onSaveComment để tránh parent re-render làm reset timer debounce
+  useEffect(() => {
+    if (commentDraft.key !== studentKey) return;
+    const trimmed = commentDraft.value.trim();
+    if (trimmed === lastSavedRef.current) {
+      clearPendingSave();
+      return;
+    }
+    clearPendingSave();
+    const keyAtSchedule = studentKey;
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      if (activeKeyRef.current !== keyAtSchedule) return;
+      const latest = commentRef.current.trim();
+      if (latest !== lastSavedRef.current) {
+        onSaveCommentRef.current?.(latest);
+        lastSavedRef.current = latest;
+      }
+    }, 350);
+    return clearPendingSave;
+  }, [commentDraft, studentKey, clearPendingSave]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         flushComment();
-        onClose();
+        onCloseRef.current();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [flushComment, onClose]);
+  }, [flushComment]);
 
   const theme = useMemo(
     () => SLIP_THEMES.find((item) => item.id === themeId) ?? SLIP_THEMES[0],
@@ -361,20 +384,95 @@ export function ScoreReportModal({
     return Math.max(0, Math.round((Number(submission.totalScore) || 0) * 100) / 100);
   }, [detailItems, submission.totalScore]);
 
+  async function writeComment(rewrite: boolean) {
+    if (aiBusy) return;
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    const requestKey = studentKey;
+
+    setAiBusy(true);
+    setAiError("");
+    try {
+      const response = await fetch("/api/ai/generate-comment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          studentName,
+          className: classNameLabel,
+          examTitle: exam.title,
+          totalScore: earnedTotalScore,
+          rank,
+          totalRanked,
+          rewrite,
+          examFileUrl: exam.examFileUrl,
+          missed,
+          essayComment: commentRef.current.trim(),
+          parts: submission.questionGrades.map((grade) => ({
+            title: exam.questions.find((item) => item.id === grade.questionId)?.title ?? "Phần",
+            score: grade.score,
+            maxScore: grade.maxScore,
+            note: grade.stepFeedback,
+          })),
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        comment?: string;
+        error?: string;
+      };
+      if (controller.signal.aborted || activeKeyRef.current !== requestKey) return;
+      if (!response.ok || !data.comment?.trim()) {
+        setAiError(data.error || "Chưa viết được nhận xét.");
+        return;
+      }
+      const nextComment = data.comment.trim();
+      commentRef.current = nextComment;
+      setCommentDraft({ key: requestKey, value: nextComment });
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        activeKeyRef.current !== requestKey
+      ) {
+        return;
+      }
+      setAiError("Chưa viết được nhận xét.");
+    } finally {
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+        if (activeKeyRef.current === requestKey) {
+          setAiBusy(false);
+        }
+      }
+    }
+  }
+
   const displayTeacher = useMemo(
-    () => resolveTeacherShortLabel(teacherName || classNameLabel),
-    [teacherName, classNameLabel],
+    () => resolveTeacherShortLabel(teacherName),
+    [teacherName],
   );
 
   const cleanRoomName = useMemo(
-    () => resolveActiveRoomCode(shortClassName, classNameLabel, displayTeacher),
-    [shortClassName, classNameLabel, displayTeacher],
+    () => resolveActiveRoomCode(shortClassName, classNameLabel),
+    [shortClassName, classNameLabel],
   );
 
-  const headerTopLabel = displayTeacher
-    ? `Lớp ${cleanRoomName} - ${displayTeacher}`
-    : `Lớp ${cleanRoomName}`;
-  const footerOwnerLabel = displayTeacher || cleanRoomName;
+  const headerTopLabel = useMemo(() => {
+    const roomPart = cleanRoomName ? `Lớp ${cleanRoomName}` : "";
+    if (roomPart && displayTeacher) {
+      if (cleanRoomName.toLowerCase().includes(displayTeacher.toLowerCase())) {
+        return roomPart;
+      }
+      return `${roomPart} - ${displayTeacher}`;
+    }
+    return roomPart || displayTeacher || "Phiếu báo điểm";
+  }, [cleanRoomName, displayTeacher]);
+
+  const footerOwnerLabel =
+    displayTeacher || (cleanRoomName ? `lớp ${cleanRoomName}` : "giáo viên");
   const issueDate = exam.date ? formatViDate(exam.date) : formatTodayVi();
   const trimmedComment = comment.trim();
 
@@ -387,6 +485,9 @@ export function ScoreReportModal({
       className="fixed inset-0 z-40 flex justify-end bg-[#0F172A]/40"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Phiếu báo điểm ${studentName}`}
         onClick={(event) => event.stopPropagation()}
         className="flex h-full w-full flex-col overflow-y-auto bg-[#F1F5F9] md:w-auto md:flex-row md:overflow-hidden"
       >
@@ -664,8 +765,13 @@ export function ScoreReportModal({
             </div>
             <textarea
               rows={3}
+              aria-label="Nhận xét của giáo viên"
               value={comment}
-              onChange={(event) => setComment(event.target.value)}
+              onChange={(event) => {
+                const nextVal = event.target.value;
+                commentRef.current = nextVal;
+                setCommentDraft({ key: studentKey, value: nextVal });
+              }}
               onBlur={flushComment}
               className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#2563EB]"
             />
@@ -764,40 +870,14 @@ function Line({
 function resolveActiveRoomCode(
   shortClassName?: string,
   classNameLabel?: string,
-  displayTeacher?: string,
 ): string {
-  const teacherGivenName = displayTeacher
-    ? displayTeacher.replace(/^(thầy|cô)\s+/i, "").trim().toLowerCase()
-    : "";
+  const direct = (shortClassName ?? "").replace(/^lớp\s+/i, "").trim();
+  if (direct) return direct;
+  return (classNameLabel ?? "").replace(/^lớp\s+/i, "").trim();
+}
 
-  const isWorkspaceTitle = (val: string) => {
-    const clean = val.trim();
-    if (!clean) return true;
-    if (/^lớp\s+(toán|lý|hóa|anh|văn|sinh|sử|địa|tin)\b/i.test(clean)) return true;
-    if (teacherGivenName && clean.toLowerCase().includes(teacherGivenName)) return true;
-    if (clean.split(/\s+/).length >= 3) return true;
-    return false;
-  };
-
-  const direct = (shortClassName || "").replace(/^lớp\s+/i, "").trim();
-  if (direct && !isWorkspaceTitle(direct)) {
-    return direct;
-  }
-
-  if (typeof document !== "undefined") {
-    const allButtons = document.querySelectorAll("button");
-    for (const btn of allButtons) {
-      if (btn.closest("[role='dialog']") || btn.closest(".fixed")) continue;
-      const text = (btn.textContent || "").trim();
-      if (/^(10|11|12|[6-9])[A-Za-z0-9_-]{1,12}$/i.test(text)) {
-        return text;
-      }
-    }
-  }
-
-  const fallback = (classNameLabel || "").replace(/^lớp\s+/i, "").trim();
-  if (fallback && !isWorkspaceTitle(fallback)) return fallback;
-  return "12A11";
+function resolveTeacherShortLabel(teacherName?: string): string {
+  return (teacherName ?? "").trim();
 }
 
 function normalizeSectionLabel(rawTitle: string, index: number): string {
@@ -812,76 +892,6 @@ function normalizeSectionLabel(rawTitle: string, index: number): string {
 
   const numerals = ["I", "II", "III", "IV", "V"];
   return `Phần ${numerals[index] ?? index + 1} · ${clean}`;
-}
-
-function resolveTeacherShortLabel(teacher: string): string {
-  const extractFromText = (source: string): string => {
-    const match = source.match(/\b(thầy|cô)\s+([a-zA-ZÀ-ỹĐđ]+)/i);
-    if (!match) return "";
-    const role = match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
-    const name = match[2].charAt(0).toUpperCase() + match[2].slice(1).toLowerCase();
-    return `${role} ${name}`;
-  };
-
-  if (typeof document !== "undefined") {
-    const bodyText = document.body?.innerText ?? "";
-    const greetingMatch = bodyText.match(/xin\s+chào[^\n\r,]*,\s*([^\n\r]+)/i);
-    if (greetingMatch?.[1]) {
-      const fromGreeting = extractFromText(greetingMatch[1]);
-      if (fromGreeting) return fromGreeting;
-    }
-    const fromBody = extractFromText(bodyText);
-    if (fromBody) return fromBody;
-  }
-
-  const fromProp = extractFromText(teacher);
-  if (fromProp) return fromProp;
-
-  if (typeof window !== "undefined") {
-    try {
-      let role = "";
-      let name = "";
-      for (let i = 0; i < window.localStorage.length; i += 1) {
-        const key = window.localStorage.key(i);
-        const raw = key ? window.localStorage.getItem(key) : null;
-        if (!key || !raw) continue;
-        const val = raw.replace(/^"|"$/g, "").trim();
-        const combined = extractFromText(val);
-        if (combined) return combined;
-        if (!role && /^(thầy|cô)$/i.test(val)) {
-          role = val.charAt(0).toUpperCase() + val.slice(1).toLowerCase();
-        }
-        if (
-          !name &&
-          /name|teacher|user|profile|account/i.test(key) &&
-          val.length > 0 &&
-          val.length <= 60 &&
-          !val.startsWith("{") &&
-          !val.startsWith("[")
-        ) {
-          const parts = val.replace(/\b(thầy|cô)\b/gi, "").trim().split(/\s+/).filter(Boolean);
-          const last = parts.pop() ?? "";
-          if (last) {
-            name = last.charAt(0).toUpperCase() + last.slice(1).toLowerCase();
-          }
-        }
-      }
-      if (name) return role ? `${role} ${name}` : name;
-    } catch {
-      // Bỏ qua lỗi truy cập localStorage
-    }
-  }
-
-  const fallbackParts = teacher
-    .replace(/^lớp\s+/i, "")
-    .replace(/\b(thầy|cô)\b/gi, "")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  const fallbackLast = fallbackParts.pop() ?? "";
-  return fallbackLast
-    ? fallbackLast.charAt(0).toUpperCase() + fallbackLast.slice(1).toLowerCase()
-    : "";
 }
 
 function formatScore(value: number): string {
