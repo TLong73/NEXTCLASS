@@ -986,7 +986,7 @@ function SiteFooter() {
 
       <div className="border-t border-slate-200/80">
         <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-5 text-xs text-[#64748B] sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <p>© {new Date().getFullYear()} Công ty TNHH Công nghệ Giáo dục NextClass</p>
+          <p>© {new Date().getFullYear()} NextClass</p>
           <div className="flex gap-4">
             <FooterLink href="/dieu-khoan">Điều khoản sử dụng</FooterLink>
             <FooterLink href="/chinh-sach">Chính sách bảo mật</FooterLink>

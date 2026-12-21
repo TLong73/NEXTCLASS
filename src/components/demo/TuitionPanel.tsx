@@ -434,9 +434,6 @@ export function TuitionPanel({
                           </strong>
                         </span>
                         <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-semibold text-[#475569]">
-                          {room.billingMode === "session_package"
-                            ? `Còn ${row.student.remainingSessions} buổi`
-                            : `Tính phí ${row.quote.billable} buổi`}
                         </span>
                       </div>
                     </td>

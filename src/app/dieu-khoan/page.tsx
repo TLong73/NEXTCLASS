@@ -192,7 +192,7 @@ export default function TermsPage() {
       </div>
 
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-6 text-xs text-[#64748B]">
-        <span>Đơn vị vận hành: Công ty TNHH Công nghệ Giáo dục NextClass</span>
+        <span>Đơn vị vận hành: Nền tảng quản lý lớp học NextClass</span>
         <Link href="/" className="font-medium text-[#2563EB] hover:underline">
           ← Quay lại trang chủ
         </Link>
