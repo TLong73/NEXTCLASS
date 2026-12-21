@@ -26,13 +26,13 @@ export const COMPARE_ROWS = [
   {
     task: "Điểm danh",
     old: "Tích sổ giấy và gõ vào Excel",
-    next: "Thao tác trên điện thoại, laptop tại lớp",
+    next: "Thao tác ngay trên điện thoại, laptop tại lớp",
   },
   {
     icon: "excused",
     task: "Buổi nghỉ",
     old: "Ghi nháp bên lề, cuối tháng dễ tính sai buổi",
-    next: "Buổi nghỉ không tính tiền. Cuối tháng cộng các buổi có mặt",
+    next: "Buổi nghỉ không tính tiền. Tự động tính toán học phí",
   },
   {
     icon: "grade",
@@ -138,11 +138,11 @@ export const LANDING_REVIEWS: LandingReview[] = [
 export const HOME_FAQS = [
   {
     question: "Phụ huynh có phải tải app hay tạo tài khoản không?",
-    answer: "Không. Thầy cô gửi ảnh phiếu điểm và thiệp học phí qua Zalo. Phụ huynh mở tin nhắn là xem được.",
+    answer: "Không. Thầy cô gửi ảnh phiếu điểm và phiếu học phí qua Zalo. Phụ huynh mở tin nhắn là xem được.",
   },
   {
     question: "Thầy cô có phải gõ lại đề thi hay công thức Toán lên web không?",
-    answer: "Không. Đề PDF hoặc ảnh vẫn gửi nhóm Zalo như cũ. Học sinh chỉ tô đáp án trên phiếu điện tử.",
+    answer: "Không. Thầy cô có thể gửi đề PDF/ ảnh bài ngay vào link bài tập cho học sinh hoặc đăng lên nhóm Zalo như cũ. Học sinh sẽ làm bài trên link phiếu chấm đó.",
   },
   {
     question: "Buổi nghỉ có tính học phí không?",
@@ -159,7 +159,7 @@ export const HOME_FAQS = [
   {
     question: "Gói Plus và gói Pro khác nhau điểm nào quan trọng nhất?",
     answer:
-      "Gói Plus giúp quản lý lớp, quản lý học phí. Gói Pro có AI chấm bài, nhận xét, thống kê phổ điểm, gửi phiếu báo điểm nhanh gọn",
+      "Gói Plus giúp quản lý lớp, quản lý học phí. Gói Pro có mọi tính năng của gói Plus và có thêm tính năng AI chấm bài, nhận xét, thống kê phổ điểm, gửi phiếu báo điểm nhanh gọn",
   },
 ] as const;
 
