@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { ChevronDown } from "lucide-react";
 import { PlanModal } from "@/components/account/PlanModal";
 import { NextClassLogo } from "@/components/NextClassLogo";
@@ -36,7 +35,6 @@ export function DemoHeader({
   onHelp: () => void;
   onProfile: (next: { teacherName: string; subject: string; honorific?: Honorific; email?: string; avatarUrl?: string }) => void;
 }) {
-  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [plansOpen, setPlansOpen] = useState(false);
   const [account, setAccount] = useState<AccountMenu | null>(null);
@@ -71,8 +69,7 @@ export function DemoHeader({
   async function logout() {
     await signOutAccount();
     setOpen(false);
-    router.push("/login");
-    router.refresh();
+    window.location.replace("/");
   }
 
   return (
