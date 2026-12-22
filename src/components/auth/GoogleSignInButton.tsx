@@ -306,7 +306,7 @@ export function GoogleSignInButton({
           type: "standard",
           theme: "outline",
           size: "large",
-          text: mode === "register" ? "signup_with" : "continue_with",
+          text: mode === "register" ? "signup_with" : "signin_with",
           shape: "rectangular",
           logo_alignment: "center",
           width: buttonWidth,
