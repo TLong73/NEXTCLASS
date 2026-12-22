@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import type { User } from "@supabase/supabase-js";
 import { Eye, EyeOff } from "lucide-react";
+import { GoogleSignInButton, type GoogleSignupProfile } from "@/components/auth/GoogleSignInButton";
 import { NextClassLogo } from "@/components/NextClassLogo";
 import { getSupabase } from "@/lib/supabaseClient";
 
@@ -12,25 +14,45 @@ const ROOM_KEY = "nextclass-workspace-v2";
 
 type Mode = "login" | "register";
 
+function isValidEmail(value: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
 function saveSession(session: {
   teacherName: string;
   phone: string;
   email: string;
   method: "password" | "google";
 }) {
-  window.localStorage.setItem(
-    SESSION_KEY,
-    JSON.stringify({ ...session, signedInAt: new Date().toISOString() }),
-  );
+  try {
+    window.localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ ...session, signedInAt: new Date().toISOString() }),
+    );
+  } catch {
+    // ignore storage quota error
+  }
 }
 
-function attachTeacher(name: string) {
+function attachTeacher(name: string, subject?: string) {
   const trimmed = name.trim();
   if (!trimmed) return;
-  const raw = window.localStorage.getItem(ROOM_KEY);
-  const room = raw ? (JSON.parse(raw) as { profile?: { teacherName?: string; subject?: string } }) : {};
-  room.profile = { ...(room.profile ?? {}), teacherName: trimmed, subject: room.profile?.subject || "Toán" };
-  window.localStorage.setItem(ROOM_KEY, JSON.stringify(room));
+  try {
+    const raw = window.localStorage.getItem(ROOM_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    const room = parsed && typeof parsed === "object" ? parsed : {};
+    const prevProfile =
+      room.profile && typeof room.profile === "object"
+        ? (room.profile as { subject?: string })
+        : {};
+    room.profile = {
+      teacherName: trimmed,
+      subject: subject?.trim() || prevProfile.subject || "Toán",
+    };
+    window.localStorage.setItem(ROOM_KEY, JSON.stringify(room));
+  } catch {
+    // ignore corrupt localStorage JSON
+  }
 }
 
 export function LoginForm() {
@@ -57,6 +79,7 @@ export function LoginForm() {
   const [busy, setBusy] = useState(false);
 
   function switchMode(next: Mode) {
+    document.cookie = "nc_signup=; Path=/; Max-Age=0; SameSite=Lax";
     router.replace(next === "register" ? "/login?mode=register" : "/login", { scroll: false });
     setError("");
     setNotice("");
@@ -68,117 +91,124 @@ export function LoginForm() {
     return "/dashboard";
   }
 
+  function handleGoogleSuccess(user: User, signup?: GoogleSignupProfile) {
+    const meta = (user.user_metadata ?? {}) as Record<string, string | undefined>;
+    const displayName = signup?.name || (meta.full_name || meta.name || "").trim();
+    saveSession({
+      teacherName: displayName,
+      phone: signup?.phone || "",
+      email: user.email || "",
+      method: "google",
+    });
+    if (displayName) {
+      attachTeacher(displayName, signup?.subject);
+    }
+  }
+
   async function onLogin(event: FormEvent) {
     event.preventDefault();
     const emailValue = identity.trim();
-    if (!emailValue.includes("@") || password.length < 6) {
-      setError("Nhập email và mật khẩu từ 6 ký tự.");
+    if (!isValidEmail(emailValue) || password.length < 6) {
+      setError("Nhập email hợp lệ và mật khẩu từ 6 ký tự.");
       return;
     }
     setBusy(true);
     setError("");
-    const supabase = getSupabase();
-    if (!supabase) {
-      setBusy(false);
+    try {
+      const supabase = getSupabase();
+      if (!supabase) {
+        setError("Chưa kết nối được máy chủ đăng nhập.");
+        return;
+      }
+      const { error: authError } = await supabase.auth.signInWithPassword({ email: emailValue, password });
+      if (authError) {
+        setError("Email hoặc mật khẩu chưa đúng.");
+        return;
+      }
+      document.cookie = "nc_signup=; Path=/; Max-Age=0; SameSite=Lax";
+      saveSession({ teacherName: "", phone: "", email: emailValue, method: "password" });
+      router.push(destination());
+      router.refresh();
+    } catch {
       setError("Chưa kết nối được máy chủ đăng nhập.");
-      return;
+    } finally {
+      setBusy(false);
     }
-    const { error: authError } = await supabase.auth.signInWithPassword({ email: emailValue, password });
-    setBusy(false);
-    if (authError) {
-      setError("Email hoặc mật khẩu chưa đúng.");
-      return;
-    }
-    saveSession({ teacherName: "", phone: "", email: emailValue, method: "password" });
-    router.push(destination());
-    router.refresh();
   }
 
   async function onRegister(event: FormEvent) {
     event.preventDefault();
-    if (!teacherName.trim() || !subject.trim() || phone.replace(/\D/g, "").length < 9 || !email.includes("@") || password.length < 6) {
-      setError("Điền tên, môn dạy, số Zalo, email và mật khẩu từ 6 ký tự.");
+    if (
+      !teacherName.trim() ||
+      !subject.trim() ||
+      phone.replace(/\D/g, "").length < 9 ||
+      !isValidEmail(email) ||
+      password.length < 6
+    ) {
+      setError("Điền tên, môn dạy, số Zalo, email hợp lệ và mật khẩu từ 6 ký tự.");
       return;
     }
     setBusy(true);
     setError("");
-    const response = await fetch("/api/auth/register", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: teacherName.trim(),
-        subject: subject.trim(),
-        phone: phone.trim(),
-        email: email.trim(),
-        password,
-      }),
-    });
-    const body = (await response.json().catch(() => ({}))) as { error?: string };
-    if (!response.ok) {
-      setBusy(false);
-      setError(body.error || "Chưa tạo được tài khoản.");
-      return;
-    }
-    const supabase = getSupabase();
-    const signed = await supabase?.auth.signInWithPassword({ email: email.trim(), password });
-    setBusy(false);
-    if (!supabase || signed?.error) {
-      setError("Đã tạo tài khoản nhưng chưa vào được lớp. Thử đăng nhập lại.");
-      return;
-    }
-    saveSession({ teacherName: teacherName.trim(), phone: phone.trim(), email: email.trim(), method: "password" });
-    attachTeacher(teacherName.trim());
-    router.push("/dashboard");
-    router.refresh();
-  }
-
-  async function onGoogle() {
-    setBusy(true);
-    setError("");
-    if (mode === "register") {
-      const payload = JSON.stringify({
-        name: teacherName.trim(),
-        subject: subject.trim(),
-        phone: phone.trim(),
+    try {
+      const response = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: teacherName.trim(),
+          subject: subject.trim(),
+          phone: phone.trim(),
+          email: email.trim(),
+          password,
+        }),
       });
-      document.cookie = `nc_signup=${encodeURIComponent(payload)}; Path=/; Max-Age=600; SameSite=Lax`;
-    }
-    const supabase = getSupabase();
-    if (!supabase) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) {
+        setError(body.error || "Chưa tạo được tài khoản.");
+        return;
+      }
+      const supabase = getSupabase();
+      const signed = await supabase?.auth.signInWithPassword({ email: email.trim(), password });
+      if (!supabase || signed?.error) {
+        setError("Đã tạo tài khoản nhưng chưa vào được lớp. Thử đăng nhập lại.");
+        return;
+      }
+      document.cookie = "nc_signup=; Path=/; Max-Age=0; SameSite=Lax";
+      saveSession({ teacherName: teacherName.trim(), phone: phone.trim(), email: email.trim(), method: "password" });
+      attachTeacher(teacherName.trim(), subject.trim());
+      router.push("/dashboard");
+      router.refresh();
+    } catch {
+      setError("Không kết nối được máy chủ đăng ký. Thử lại sau ít phút.");
+    } finally {
       setBusy(false);
-      setError("Chưa kết nối được máy chủ đăng nhập.");
-      return;
-    }
-    const { error: authError } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: `${window.location.origin}/auth/callback` },
-    });
-    if (authError) {
-      setBusy(false);
-      setError("Chưa mở được đăng nhập Google.");
     }
   }
 
   async function onReset() {
-    if (!resetEmail.includes("@")) {
-      setError("Nhập email để nhận lại mật khẩu.");
+    if (!isValidEmail(resetEmail)) {
+      setError("Nhập email hợp lệ để nhận lại mật khẩu.");
       return;
     }
     setError("");
-    const supabase = getSupabase();
-    if (!supabase) {
+    try {
+      const supabase = getSupabase();
+      if (!supabase) {
+        setError("Chưa kết nối được máy chủ đăng nhập.");
+        return;
+      }
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(resetEmail.trim(), {
+        redirectTo: `${window.location.origin}/login`,
+      });
+      if (resetError) {
+        setError("Chưa gửi được email đặt lại mật khẩu.");
+        return;
+      }
+      setNotice("Mình đã gửi email đặt lại mật khẩu.");
+      setResetOpen(false);
+    } catch {
       setError("Chưa kết nối được máy chủ đăng nhập.");
-      return;
     }
-    const { error: resetError } = await supabase.auth.resetPasswordForEmail(resetEmail.trim(), {
-      redirectTo: `${window.location.origin}/login`,
-    });
-    if (resetError) {
-      setError("Chưa gửi được email đặt lại mật khẩu.");
-      return;
-    }
-    setNotice("Mình đã gửi email đặt lại mật khẩu.");
-    setResetOpen(false);
   }
 
   return (
@@ -242,20 +272,20 @@ export function LoginForm() {
                   : "text-slate-500 hover:text-slate-800"
               }`}
             >
-              Đăng ký 
+              Đăng ký
             </button>
           </div>
 
           {mode === "login" ? (
             <form onSubmit={onLogin} className="mt-6 space-y-4">
-              <button
-                type="button"
-                onClick={onGoogle}
-                className="flex h-11 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-[#0F172A] shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
-              >
-                <GoogleIcon />
-                Tiếp tục với Google
-              </button>
+              <GoogleSignInButton
+                mode="login"
+                disabled={busy}
+                getRedirectTo={destination}
+                onBusyChange={setBusy}
+                onError={setError}
+                onSuccess={handleGoogleSuccess}
+              />
 
               <div className="flex items-center gap-3 text-xs font-medium text-slate-400">
                 <span className="h-px flex-1 bg-slate-200/80" />
@@ -346,10 +376,6 @@ export function LoginForm() {
               >
                 Đăng nhập vào lớp học →
               </button>
-
-              <p className="border-t border-slate-100 pt-4 text-center text-xs leading-5 text-slate-500">
-            
-              </p>
             </form>
           ) : (
             <form onSubmit={onRegister} className="mt-6 space-y-4">
@@ -448,41 +474,23 @@ export function LoginForm() {
                 <span className="h-px flex-1 bg-slate-200/80" />
               </div>
 
-              <button
-                type="button"
-                onClick={onGoogle}
-                className="flex h-11 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-[#0F172A] shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
-              >
-                <GoogleIcon />
-                Đăng ký nhanh bằng Google
-              </button>
+              <GoogleSignInButton
+                mode="register"
+                disabled={busy}
+                getRedirectTo={destination}
+                getSignupProfile={() => ({
+                  name: teacherName.trim(),
+                  subject: subject.trim(),
+                  phone: phone.trim(),
+                })}
+                onBusyChange={setBusy}
+                onError={setError}
+                onSuccess={handleGoogleSuccess}
+              />
             </form>
           )}
         </div>
       </div>
     </main>
-  );
-}
-
-function GoogleIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
-      <path
-        fill="#FFC107"
-        d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"
-      />
-      <path
-        fill="#FF3D00"
-        d="M6.3 14.7l6.6 4.8C14.7 16 19 12 24 12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 16.3 4 9.6 8.3 6.3 14.7z"
-      />
-      <path
-        fill="#4CAF50"
-        d="M24 44c5.2 0 10-2 13.6-5.2l-6.3-5.3C29.2 35.1 26.7 36 24 36c-5.3 0-9.7-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"
-      />
-      <path
-        fill="#1976D2"
-        d="M43.6 20.5H42V20H24v8h11.3c-1.1 3.2-3.5 5.7-6.6 7.1l6.3 5.3C37.4 38.4 44 33 44 24c0-1.2-.1-2.3-.4-3.5z"
-      />
-    </svg>
   );
 }

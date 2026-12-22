@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ArrowRight, Check, Plus, X } from "lucide-react";
-import { signInWithGoogle } from "@/lib/account";
+import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 import { SUPPORT_ZALO } from "@/lib/support";
 
 const SUBJECTS = ["Toán", "Vật lý", "Hóa học", "Tiếng Anh", "Sinh học"];
@@ -19,6 +19,7 @@ export function WelcomeModal({
 }) {
   const [teacherName, setTeacherName] = useState(initialName);
   const [subject, setSubject] = useState(initialSubject || "Toán");
+  const [googleError, setGoogleError] = useState("");
 
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-[#0F172A]/40 p-4 sm:items-center">
@@ -54,9 +55,15 @@ export function WelcomeModal({
         <button type="submit" className="mt-4 h-11 w-full rounded-lg bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8]">
           Bắt đầu thiết lập
         </button>
-        <button type="button" onClick={() => void signInWithGoogle()} className="mt-2 w-full py-2 text-xs font-semibold text-[#2563EB] hover:underline">
-          Đã có tài khoản? Đăng nhập Google
-        </button>
+        <div className="mt-3 space-y-2 border-t border-[#E2E8F0] pt-3">
+          <p className="text-center text-xs font-medium text-[#64748B]">Đã có tài khoản? Đăng nhập Google</p>
+          <GoogleSignInButton mode="login" redirectTo="/dashboard" onError={setGoogleError} />
+          {googleError ? (
+            <p className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-center text-xs font-medium text-red-700">
+              {googleError}
+            </p>
+          ) : null}
+        </div>
       </form>
     </div>
   );
