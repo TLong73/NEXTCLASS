@@ -9,6 +9,7 @@ import {
   loadExamBySlug,
   parseSubmitBody,
   publicGrade,
+  validateEssayImages,
 } from "@/lib/exam-api";
 import { examStatus } from "@/lib/exam-public";
 
@@ -64,11 +65,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
       );
     }
 
+    const checkedImages = await validateEssayImages(exam, student.id, parsed.body.essayImages);
+    if (!checkedImages.ok) {
+      if (checkedImages.error === "unavailable") return json({ error: "save_failed" }, 500);
+      return json({ error: checkedImages.error }, 400);
+    }
+
     const grade = gradeSubmission(exam, parsed.body);
     const saved = await insertSubmission({
       examId: exam.id,
       studentId: student.id,
       answers: parsed.body.answers,
+      essayImages: checkedImages.essayImages,
       grade,
     });
 

@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
+import { UUID_RE } from "@/lib/exam-public";
 import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function json(body: unknown, status = 200) {
   return NextResponse.json(body, {
@@ -14,10 +13,23 @@ function json(body: unknown, status = 200) {
 
 function readAnswers(raw: unknown) {
   const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const part3 = Array.isArray(value.part3)
+    ? value.part3.map((item) => {
+        if (typeof item === "string") return item;
+        if (typeof item === "number" && Number.isFinite(item)) return String(item);
+        return "";
+      })
+    : [];
+  const essayAnswers =
+    value.essayAnswers && typeof value.essayAnswers === "object"
+      ? (value.essayAnswers as Record<string, unknown>)
+      : undefined;
+
   return {
     part1: Array.isArray(value.part1) ? value.part1 : [],
     part2: Array.isArray(value.part2) ? value.part2 : [],
-    part3: Array.isArray(value.part3) ? value.part3 : [],
+    part3,
+    ...(essayAnswers ? { essayAnswers } : {}),
   };
 }
 
@@ -38,17 +50,27 @@ export async function GET(_request: Request, { params }: { params: Promise<{ exa
       .eq("owner_id", user.id)
       .limit(1);
     const row = exam.data?.[0];
-    if (exam.error) return json({ error: "unavailable" }, 500);
+    if (exam.error) {
+      console.error("[GET submissions] exam.error:", exam.error);
+      return json({ error: "unavailable" }, 500);
+    }
     if (!row) return json({ error: "not_found" }, 404);
 
     const [subs, students] = await Promise.all([
       supabase
         .from("exam_submissions")
         .select("id, student_id, answers, teacher_comment, submitted_at, status")
-        .eq("exam_id", examId),
+        .eq("exam_id", examId)
+        .order("submitted_at", { ascending: true }),
       supabase.from("students").select("id, name").eq("class_id", row.class_id).eq("owner_id", user.id),
     ]);
-    if (subs.error || students.error) return json({ error: "unavailable" }, 500);
+    if (subs.error || students.error) {
+      console.error("[GET submissions] query error:", {
+        subsError: subs.error,
+        studentsError: students.error,
+      });
+      return json({ error: "unavailable" }, 500);
+    }
 
     const names = new Map((students.data ?? []).map((student) => [student.id as string, String(student.name ?? "")]));
     const submissions = (subs.data ?? []).map((item) => ({
@@ -62,7 +84,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ exa
     }));
 
     return json({ submissions });
-  } catch {
+  } catch (error) {
+    console.error("[GET submissions] unexpected error:", error);
     return json({ error: "unavailable" }, 500);
   }
 }

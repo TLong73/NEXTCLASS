@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { assertCanUseAi } from "@/lib/auth/ai-access";
 import { cleanText, formatNum, hasBannedWords, limitText } from "@/lib/ai-text";
+import { downloadEssayImagePart, normalizeEssayImagesRecord } from "@/lib/exam-api";
+import { isValidEssayObjectPath, UUID_RE } from "@/lib/exam-public";
 import {
   generateGemini,
   imagePart,
@@ -10,7 +12,9 @@ import {
   type GeminiPart,
   type GeminiSchema,
 } from "@/lib/gemini";
+import { createClient } from "@/lib/supabase/server";
 
+export const dynamic = "force-dynamic";
 // Chấm nhiều câu có ảnh có thể mất vài chục giây. Giá trị tối đa phụ thuộc gói Vercel.
 export const maxDuration = 60;
 
@@ -21,12 +25,6 @@ type EssayQuestion = {
   sampleSolutionImages?: string[];
   /** Barem của giáo viên (tùy chọn): các bước và điểm từng bước. */
   rubric?: string;
-};
-
-type StudentWork = {
-  questionId: string;
-  answerText?: string;
-  answerImages?: string[];
 };
 
 type GradeStep = { name: string; earned: number; max: number };
@@ -51,10 +49,11 @@ type RawGrade = {
 };
 
 type Body = {
+  examId?: string;
+  studentId?: string;
+  questionId?: string;
   subject?: string;
   gradingNotes?: string;
-  questions?: EssayQuestion[];
-  answers?: StudentWork[];
 };
 
 const MAX_QUESTIONS = 8;
@@ -132,11 +131,44 @@ function onlyStrings(list: unknown): string[] {
   return list.filter((src): src is string => typeof src === "string" && src.trim().length > 0);
 }
 
+function parseEssayQuestions(raw: unknown): EssayQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  const list: EssayQuestion[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const maxScore = Number(rec.maxScore);
+    if (!id || !Number.isFinite(maxScore) || maxScore <= 0) continue;
+    list.push({
+      id,
+      maxScore,
+      sampleSolutionText: typeof rec.sampleSolutionText === "string" ? rec.sampleSolutionText : "",
+      sampleSolutionImages: onlyStrings(rec.sampleSolutionImages),
+      rubric: typeof rec.rubric === "string" ? rec.rubric : "",
+    });
+  }
+  return list;
+}
+
 async function loadImages(sources: string[], limit: number): Promise<GeminiPart[]> {
   const loaded = await Promise.all(
     sources.slice(0, limit).map(async (src): Promise<GeminiPart | null> => {
       try {
         return (await imagePart(src)) ?? null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return loaded.filter((item): item is GeminiPart => item !== null);
+}
+
+async function loadStoredStudentImages(paths: string[], limit: number): Promise<GeminiPart[]> {
+  const loaded = await Promise.all(
+    paths.slice(0, limit).map(async (path): Promise<GeminiPart | null> => {
+      try {
+        return await downloadEssayImagePart(path);
       } catch {
         return null;
       }
@@ -318,20 +350,66 @@ export async function POST(request: Request) {
   try {
     body = (await request.json()) as Body;
   } catch {
-    return NextResponse.json({ error: "Thiếu bài làm." }, { status: 400 });
+    return NextResponse.json({ error: "Thiếu thông tin bài làm." }, { status: 400 });
   }
 
-  const questions = (Array.isArray(body?.questions) ? body.questions : [])
-    .filter(
-      (item): item is EssayQuestion =>
-        Boolean(item) &&
-        typeof item.id === "string" &&
-        item.id.trim().length > 0 &&
-        Number.isFinite(Number(item.maxScore)) &&
-        Number(item.maxScore) > 0,
-    )
-    .map((item) => ({ ...item, id: item.id.trim(), maxScore: Number(item.maxScore) }));
+  const examId = typeof body?.examId === "string" ? body.examId.trim() : "";
+  const studentId = typeof body?.studentId === "string" ? body.studentId.trim() : "";
+  const rawQuestionId =
+    body?.questionId === undefined || body?.questionId === null
+      ? ""
+      : typeof body.questionId === "string"
+        ? body.questionId.trim()
+        : null;
 
+  if (!UUID_RE.test(examId) || !UUID_RE.test(studentId)) {
+    return NextResponse.json({ error: "Thiếu mã đề hoặc mã học sinh hợp lệ." }, { status: 400 });
+  }
+  if (rawQuestionId === null || rawQuestionId.length > 100) {
+    return NextResponse.json({ error: "Mã câu tự luận không hợp lệ." }, { status: 400 });
+  }
+
+  const supabase = await createClient();
+  const { data: auth } = await supabase.auth.getUser();
+  const user = auth.user;
+  if (!user) return NextResponse.json({ error: "Đăng nhập lại rồi thử." }, { status: 401 });
+
+  const examRes = await supabase
+    .from("exams")
+    .select("id, owner_id, essay")
+    .eq("id", examId)
+    .eq("owner_id", user.id)
+    .limit(1);
+  if (examRes.error) {
+    return NextResponse.json({ error: "Không tải được đề kiểm tra." }, { status: 500 });
+  }
+  const examRow = examRes.data?.[0];
+  if (!examRow) {
+    return NextResponse.json({ error: "Không tìm thấy đề kiểm tra." }, { status: 404 });
+  }
+
+  const subRes = await supabase
+    .from("exam_submissions")
+    .select("id, essay_images")
+    .eq("exam_id", examId)
+    .eq("student_id", studentId)
+    .limit(1);
+  if (subRes.error) {
+    return NextResponse.json({ error: "Không tải được bài nộp." }, { status: 500 });
+  }
+  const subRow = subRes.data?.[0];
+  if (!subRow) {
+    return NextResponse.json({ error: "Không tìm thấy bài nộp của học sinh." }, { status: 404 });
+  }
+
+  const allQuestions = parseEssayQuestions(examRow.essay);
+  const questions = rawQuestionId
+    ? allQuestions.filter((item) => item.id === rawQuestionId)
+    : allQuestions;
+
+  if (rawQuestionId && questions.length === 0) {
+    return NextResponse.json({ error: "Không tìm thấy câu tự luận này trong đề." }, { status: 404 });
+  }
   if (questions.length === 0) {
     return NextResponse.json({ error: "Chưa có câu tự luận để chấm." }, { status: 400 });
   }
@@ -345,31 +423,32 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Mã câu hỏi bị trùng nhau." }, { status: 400 });
   }
 
+  const essayImagesMap = normalizeEssayImagesRecord(subRow.essay_images);
   const subject = limitText(body.subject, 60);
   const notes = limitText(body.gradingNotes, 800);
-  const answers = Array.isArray(body.answers) ? body.answers : [];
 
   const prepared: Prepared[] = await Promise.all(
     questions.map(async (question, index) => {
-      const answer = answers.find((item) => item?.questionId === question.id);
       const rawSampleImgs = onlyStrings(question.sampleSolutionImages);
-      const rawStudentImgs = onlyStrings(answer?.answerImages);
+      const rawStudentPaths = (essayImagesMap[question.id] ?? []).filter((path) =>
+        isValidEssayObjectPath(path, examId, studentId, question.id),
+      );
 
       const [sampleImages, studentImages] = await Promise.all([
         loadImages(rawSampleImgs, MAX_SAMPLE_IMAGES),
-        loadImages(rawStudentImgs, MAX_STUDENT_IMAGES),
+        loadStoredStudentImages(rawStudentPaths, MAX_STUDENT_IMAGES),
       ]);
 
       return {
         number: index + 1,
         question,
-        answerText: limitText(answer?.answerText, 6000),
+        answerText: "",
         sampleText: limitText(question.sampleSolutionText, 6000),
         rubric: limitText(question.rubric, 3000),
         sampleImages,
         studentImages,
         attemptedSampleCount: rawSampleImgs.length,
-        attemptedStudentCount: rawStudentImgs.length,
+        attemptedStudentCount: rawStudentPaths.length,
       };
     }),
   );

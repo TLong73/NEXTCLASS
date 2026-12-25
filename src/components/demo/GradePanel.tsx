@@ -34,6 +34,9 @@ import {
   X,
   ZoomIn,
 } from "lucide-react";
+// Dòng 37
+import { UUID_RE } from "@/lib/exam-public";
+
 import { ScoreReportModal } from "@/components/demo/ScoreReportModal";
 import { useSentMarks } from "@/components/demo/StudentPickList";
 import type { DemoAttempt, ManualScore } from "@/data/mockDemoData";
@@ -211,8 +214,7 @@ async function compressSolutionImage(file: File, maxDim = 1280, quality = 0.82):
 
 const MANUAL_CLOSE_KEY = "nextclass-manual-exam-close";
 
-// Vercel giới hạn body khoảng 4,5 MB; chừa biên an toàn để báo lỗi rõ thay vì nhận 413
-const MAX_AI_BODY_CHARS = 4000000;
+
 
 function readManualCloses(): string[] {
   if (typeof window === "undefined") return [];
@@ -3305,16 +3307,96 @@ function ExamFileDrawer({
   );
 }
 
+type SignedEssayImage = {
+  url: string;
+  expiresAt: string;
+};
+
+type SignedImagesState = {
+  key: string;
+  status: "loading" | "ready" | "not_found" | "unauthorized" | "error";
+  images: Record<string, SignedEssayImage[]>;
+  expiresAtMs: number | null;
+  error: string;
+};
+
+type AiGradeStep = {
+  name: string;
+  earned: number;
+  max: number;
+};
+
 type EssayDraftState = {
   key: string;
   scores: Record<string, string>;
   feedbacks: Record<string, string>;
   needsReviewMap: Record<string, boolean>;
+  stepsMap: Record<string, AiGradeStep[]>;
   comment: string;
   aiError: string;
   saveError: string;
   rotations: Record<string, number>;
 };
+
+function isDisplayableImageSrc(src: string): boolean {
+  return /^(data:image\/|https?:\/\/|blob:|\/)/i.test(src.trim());
+}
+
+function normalizeSignedEssayMap(raw: unknown): Record<string, SignedEssayImage[]> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result: Record<string, SignedEssayImage[]> = {};
+  for (const [questionId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(value)) continue;
+    const items = value
+      .filter(
+        (entry): entry is SignedEssayImage =>
+          Boolean(entry) &&
+          typeof entry === "object" &&
+          typeof (entry as SignedEssayImage).url === "string" &&
+          isDisplayableImageSrc((entry as SignedEssayImage).url),
+      )
+      .map((entry) => ({
+        url: entry.url,
+        expiresAt: typeof entry.expiresAt === "string" ? entry.expiresAt : "",
+      }));
+    if (items.length > 0) result[questionId] = items;
+  }
+  return result;
+}
+
+function earliestSignedExpiryMs(signed: Record<string, SignedEssayImage[]>): number | null {
+  let earliest: number | null = null;
+  for (const list of Object.values(signed)) {
+    for (const item of list) {
+      if (!item.expiresAt) continue;
+      const ms = Date.parse(item.expiresAt);
+      if (!Number.isFinite(ms)) continue;
+      if (earliest === null || ms < earliest) earliest = ms;
+    }
+  }
+  return earliest;
+}
+
+async function resolveRemoteExamStudentIds(
+  localExamId: string,
+  localClassId: string,
+  localStudentId: string,
+): Promise<
+  | { ok: true; examId: string; studentId: string }
+  | { ok: false; reason: "no_client" | "unauthorized" | "invalid_id" }
+> {
+  const supabase = getSupabase();
+  if (!supabase) return { ok: false, reason: "no_client" };
+  const { data } = await supabase.auth.getUser();
+  const userId = data.user?.id;
+  if (!userId) return { ok: false, reason: "unauthorized" };
+  const remoteExamId = workspaceExamId(userId, localExamId);
+  const remoteStudentId = workspaceStudentId(userId, localClassId, localStudentId);
+  if (!UUID_RE.test(remoteExamId) || !UUID_RE.test(remoteStudentId)) {
+    return { ok: false, reason: "invalid_id" };
+  }
+  return { ok: true, examId: remoteExamId, studentId: remoteStudentId };
+}
 
 function getExistingEssayGrades(row: GradedRow | null): QuestionGradeItem[] {
   // Tự luận chưa chấm thì questionGrades có sẵn (nếu có) chỉ là bản ghi chưa duyệt, không nạp làm điểm
@@ -3373,6 +3455,7 @@ function buildInitialEssayDraft(
     scores,
     feedbacks,
     needsReviewMap,
+    stepsMap: {},
     comment: row?.attempt?.comment ?? row?.submission?.teacherComment ?? "",
     aiError: "",
     saveError: "",
@@ -3412,6 +3495,9 @@ function EssayGradingDrawer({
       Boolean(eq.sampleSolutionText?.trim()) || (eq.sampleSolutionImages?.length ?? 0) > 0,
   );
   const studentKey = row ? `${exam.id}:${row.student.id}` : "";
+  const activeExamId = exam.id;
+  const activeClassId = exam.classId;
+  const activeStudentId = row?.student.id ?? "";
 
   const [draft, setDraft] = useState<EssayDraftState>(() =>
     buildInitialEssayDraft(studentKey, row, essayQuestions),
@@ -3429,12 +3515,27 @@ function EssayGradingDrawer({
     () => essayQuestions[0]?.id ?? "",
   );
 
+  const [signedState, setSignedState] = useState<SignedImagesState>(() => ({
+    key: studentKey,
+    status: "loading",
+    images: {},
+    expiresAtMs: null,
+    error: "",
+  }));
+  const [refreshingImages, setRefreshingImages] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+
   const loadedExamRef = useRef(exam.id);
   const activeStudentKeyRef = useRef(studentKey);
   const aiAbortRef = useRef<AbortController | null>(null);
   const sampleRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const signedStateRef = useRef(signedState);
+  const autoRetryRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
+  const lastRefreshAtRef = useRef(0);
 
   activeStudentKeyRef.current = studentKey;
+  signedStateRef.current = signedState;
 
   useEffect(() => {
     if (loadedExamRef.current === exam.id) return;
@@ -3452,6 +3553,8 @@ function EssayGradingDrawer({
     setAiBusy(false);
     setZoomImg(null);
     setDirty(false);
+    setBrokenImages({});
+    autoRetryRef.current = { key: studentKey, count: 0 };
     setDraft(buildInitialEssayDraft(studentKey, row, essayQuestions));
     // Chỉ reset khi chuyển sang học sinh hoặc đề khác
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3465,6 +3568,196 @@ function EssayGradingDrawer({
       }
     };
   }, []);
+
+  // Tải signed URL xem ảnh bài làm từ Storage (TTL 600s)
+  useEffect(() => {
+    if (!studentKey || !activeStudentId) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
+    const prev = signedStateRef.current;
+    const hasExistingForStudent =
+      prev.key === studentKey &&
+      prev.status === "ready" &&
+      Object.keys(prev.images).length > 0;
+
+    if (hasExistingForStudent) {
+      setRefreshingImages(true);
+    } else {
+      setSignedState({
+        key: studentKey,
+        status: "loading",
+        images: {},
+        expiresAtMs: null,
+        error: "",
+      });
+    }
+
+    lastRefreshAtRef.current = Date.now();
+
+    (async () => {
+      try {
+        const remote = await resolveRemoteExamStudentIds(
+          activeExamId,
+          activeClassId,
+          activeStudentId,
+        );
+        if (cancelled || controller.signal.aborted) return;
+
+        if (!remote.ok) {
+          if (remote.reason === "no_client") {
+            setSignedState({
+              key: studentKey,
+              status: "not_found",
+              images: {},
+              expiresAtMs: null,
+              error: "",
+            });
+            return;
+          }
+          if (remote.reason === "unauthorized") {
+            setSignedState({
+              key: studentKey,
+              status: "unauthorized",
+              images: {},
+              expiresAtMs: null,
+              error: "Phiên đăng nhập đã hết hạn, đăng nhập lại để xem ảnh bài làm.",
+            });
+            return;
+          }
+          setSignedState({
+            key: studentKey,
+            status: "not_found",
+            images: {},
+            expiresAtMs: null,
+            error: "",
+          });
+          return;
+        }
+
+        const response = await fetch(
+          `/api/exams/${remote.examId}/submissions/${remote.studentId}/essay-images`,
+          {
+            method: "GET",
+            cache: "no-store",
+            signal: controller.signal,
+          },
+        );
+        if (cancelled || controller.signal.aborted) return;
+
+        if (response.status === 401) {
+          setSignedState({
+            key: studentKey,
+            status: "unauthorized",
+            images: {},
+            expiresAtMs: null,
+            error: "Phiên đăng nhập đã hết hạn, đăng nhập lại để xem ảnh bài làm.",
+          });
+          return;
+        }
+
+        if (response.status === 404) {
+          setSignedState({
+            key: studentKey,
+            status: "not_found",
+            images: {},
+            expiresAtMs: null,
+            error: "",
+          });
+          return;
+        }
+
+        const data = (await response.json().catch(() => ({}))) as unknown;
+        if (cancelled || controller.signal.aborted) return;
+
+        if (!response.ok) {
+          setSignedState((current) =>
+            current.key === studentKey &&
+            current.status === "ready" &&
+            Object.keys(current.images).length > 0
+              ? { ...current, error: "Chưa làm mới được ảnh bài làm." }
+              : {
+                  key: studentKey,
+                  status: "error",
+                  images: {},
+                  expiresAtMs: null,
+                  error: "Chưa tải được ảnh bài làm.",
+                },
+          );
+          return;
+        }
+
+        const images = normalizeSignedEssayMap(data);
+        setBrokenImages({});
+        setSignedState({
+          key: studentKey,
+          status: "ready",
+          images,
+          expiresAtMs: earliestSignedExpiryMs(images),
+          error: "",
+        });
+      } catch (err) {
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
+        setSignedState((current) =>
+          current.key === studentKey &&
+          current.status === "ready" &&
+          Object.keys(current.images).length > 0
+            ? { ...current, error: "Chưa làm mới được ảnh bài làm." }
+            : {
+                key: studentKey,
+                status: "error",
+                images: {},
+                expiresAtMs: null,
+                error: "Chưa tải được ảnh bài làm.",
+              },
+        );
+      } finally {
+        if (!cancelled) {
+          setRefreshingImages(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [studentKey, activeExamId, activeClassId, activeStudentId, reloadTick]);
+
+  // Tự làm mới signed URL trước khi hết hạn 60 giây (hoặc khi quay lại tab)
+  useEffect(() => {
+    if (
+      signedState.key !== studentKey ||
+      signedState.status !== "ready" ||
+      !signedState.expiresAtMs
+    ) {
+      return;
+    }
+    const expiresAtMs = signedState.expiresAtMs;
+    const refreshBeforeMs = 60_000;
+
+    function maybeRefresh() {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() < expiresAtMs - refreshBeforeMs) return;
+      if (Date.now() - lastRefreshAtRef.current < 30_000) return;
+      lastRefreshAtRef.current = Date.now();
+      setReloadTick((t) => t + 1);
+    }
+
+    const delay = Math.max(30_000, expiresAtMs - refreshBeforeMs - Date.now());
+    const timer = window.setTimeout(maybeRefresh, delay);
+    document.addEventListener("visibilitychange", maybeRefresh);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", maybeRefresh);
+    };
+  }, [signedState.key, signedState.status, signedState.expiresAtMs, studentKey]);
 
   // Bản chấm chưa lưu (điểm, nhận xét, kết quả AI) chỉ nằm trong state, nên hỏi trước khi đóng
   const requestClose = useCallback(() => {
@@ -3490,6 +3783,8 @@ function EssayGradingDrawer({
   const view =
     draft.key === studentKey ? draft : buildInitialEssayDraft(studentKey, row, essayQuestions);
   const existingGrades = getExistingEssayGrades(row);
+  const isSignedLoading =
+    signedState.key !== studentKey || signedState.status === "loading";
 
   function updateDraft(updater: (base: EssayDraftState) => EssayDraftState) {
     const keyAtUpdate = studentKey;
@@ -3501,6 +3796,28 @@ function EssayGradingDrawer({
           : buildInitialEssayDraft(keyAtUpdate, rowAtUpdate, essayQuestions);
       return updater(base);
     });
+  }
+
+  function reloadSignedImages() {
+    autoRetryRef.current = { key: studentKey, count: 0 };
+    setBrokenImages({});
+    lastRefreshAtRef.current = Date.now();
+    setReloadTick((t) => t + 1);
+  }
+
+  function handleEssayImgError(slotKey: string, isSigned: boolean) {
+    if (isSigned) {
+      if (autoRetryRef.current.key !== studentKey) {
+        autoRetryRef.current = { key: studentKey, count: 0 };
+      }
+      if (autoRetryRef.current.count < 1) {
+        autoRetryRef.current.count += 1;
+        lastRefreshAtRef.current = Date.now();
+        setReloadTick((t) => t + 1);
+        return;
+      }
+    }
+    setBrokenImages((prev) => (prev[slotKey] ? prev : { ...prev, [slotKey]: true }));
   }
 
   const hasObj = exam.part1.length > 0 || exam.part2.length > 0 || exam.part3.length > 0;
@@ -3553,44 +3870,36 @@ function EssayGradingDrawer({
     setAiBusy(true);
     updateDraft((base) => ({ ...base, aiError: "" }));
 
-    const answers = essayQuestions.map((eq) => {
-      const { answerText, photos } = extractEssayAnswerContent(row, eq.id);
-      return {
-        questionId: eq.id,
-        answerText,
-        answerImages: photos.slice(0, 4),
-      };
-    });
-
     try {
-      const bodyText = JSON.stringify({
-        subject,
-        questions: essayQuestions.map((eq) => ({
-          id: eq.id,
-          maxScore: safeMaxScore(eq.maxScore, 10),
-          sampleSolutionText: eq.sampleSolutionText,
-          sampleSolutionImages: eq.sampleSolutionImages,
-        })),
-        answers,
-      });
-
-      if (bodyText.length > MAX_AI_BODY_CHARS) {
-        const mb = (bodyText.length / 1000000).toFixed(1).replace(".", ",");
-        setDraft((prev) => {
-          if (prev.key !== requestKey) return prev;
-          return {
-            ...prev,
-            aiError: `Ảnh bài làm và đáp án mẫu nặng khoảng ${mb} MB, vượt giới hạn gửi AI (khoảng 4 MB). Hãy bớt ảnh đáp án mẫu hoặc chụp lại ảnh nhỏ hơn.`,
-          };
-        });
+      const remote = await resolveRemoteExamStudentIds(
+        activeExamId,
+        activeClassId,
+        row.student.id,
+      );
+      if (controller.signal.aborted || activeStudentKeyRef.current !== requestKey) {
         return;
       }
+
+      if (!remote.ok) {
+        const message =
+          remote.reason === "invalid_id"
+            ? "Không xác định được mã đề hoặc mã học sinh hợp lệ trên hệ thống."
+            : "Đăng nhập lại để dùng AI gợi ý chấm bài.";
+        setDraft((prev) => (prev.key === requestKey ? { ...prev, aiError: message } : prev));
+        return;
+      }
+
+      const payload: { examId: string; studentId: string; subject?: string } = {
+        examId: remote.examId,
+        studentId: remote.studentId,
+      };
+      if (subject.trim()) payload.subject = subject.trim();
 
       const response = await fetch("/api/ai/grade-essay", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: bodyText,
+        body: JSON.stringify(payload),
       });
 
       const data = (await response.json().catch(() => ({}))) as {
@@ -3601,6 +3910,7 @@ function EssayGradingDrawer({
           score: number;
           stepFeedback: string;
           needsReview?: boolean;
+          steps?: AiGradeStep[];
         }>;
       };
 
@@ -3609,15 +3919,17 @@ function EssayGradingDrawer({
       }
 
       if (!response.ok || !Array.isArray(data.questionGrades)) {
+        const fallbackError =
+          response.status === 401
+            ? "Đăng nhập lại rồi thử."
+            : response.status === 404
+              ? "Chưa tìm thấy đề hoặc bài nộp trên hệ thống."
+              : "Chưa chấm được.";
         setDraft((prev) => {
           if (prev.key !== requestKey) return prev;
           return {
             ...prev,
-            aiError:
-              data.error ||
-              (response.status === 413
-                ? "Ảnh gửi lên quá nặng, hãy giảm số ảnh rồi thử lại."
-                : "Chưa chấm được."),
+            aiError: data.error || fallbackError,
           };
         });
         return;
@@ -3631,6 +3943,7 @@ function EssayGradingDrawer({
         const nextNeedsReview = { ...base.needsReviewMap };
         const nextScores = { ...base.scores };
         const nextFeedbacks = { ...base.feedbacks };
+        const nextSteps = { ...base.stepsMap };
 
         gradeList.forEach((item) => {
           const matchedEq = essayQuestions.find((eq) => eq.id === item.questionId);
@@ -3655,6 +3968,26 @@ function EssayGradingDrawer({
           if (typeof item.stepFeedback === "string") {
             nextFeedbacks[item.questionId] = item.stepFeedback;
           }
+          const validSteps = Array.isArray(item.steps)
+            ? item.steps
+                .filter(
+                  (step) =>
+                    step &&
+                    typeof step.name === "string" &&
+                    Number.isFinite(Number(step.earned)) &&
+                    Number.isFinite(Number(step.max)),
+                )
+                .map((step) => ({
+                  name: step.name,
+                  earned: Number(step.earned),
+                  max: Number(step.max),
+                }))
+            : [];
+          if (validSteps.length > 0) {
+            nextSteps[item.questionId] = validSteps;
+          } else {
+            delete nextSteps[item.questionId];
+          }
         });
 
         // Câu AI không trả kết quả mà giáo viên chưa nhập điểm thì buộc giáo viên chấm
@@ -3673,6 +4006,7 @@ function EssayGradingDrawer({
           needsReviewMap: nextNeedsReview,
           scores: nextScores,
           feedbacks: nextFeedbacks,
+          stepsMap: nextSteps,
           comment: nextComment,
           aiError: "",
         };
@@ -4022,24 +4356,56 @@ function EssayGradingDrawer({
           >
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  disabled={aiBusy || essayQuestions.length === 0}
-                  onClick={() => void handleSuggestWithAi()}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[#2563EB] px-3 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {aiBusy ? "Đang chấm..." : "AI gợi ý chấm bài"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={aiBusy || essayQuestions.length === 0}
+                    onClick={() => void handleSuggestWithAi()}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[#2563EB] px-3 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {aiBusy ? "Đang chấm..." : "AI gợi ý chấm bài"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={refreshingImages || isSignedLoading}
+                    onClick={reloadSignedImages}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs font-semibold text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${refreshingImages || isSignedLoading ? "animate-spin" : ""}`}
+                    />
+                    Tải lại ảnh
+                  </button>
+                </div>
                 {view.aiError ? (
                   <p className="text-xs font-semibold text-[#B91C1C]">{view.aiError}</p>
                 ) : null}
               </div>
 
+              {signedState.key === studentKey &&
+              signedState.status === "ready" &&
+              signedState.error ? (
+                <p className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3 py-1.5 text-xs font-semibold text-[#B45309]">
+                  {signedState.error}
+                </p>
+              ) : null}
+
               {essayQuestions.map((eq, qIdx) => {
-                const { answerText, photos } = extractEssayAnswerContent(row, eq.id);
+                const { answerText, photos: rawPhotos } = extractEssayAnswerContent(row, eq.id);
+                const localPhotos = rawPhotos.filter(isDisplayableImageSrc);
+                const signedItems =
+                  signedState.key === studentKey ? (signedState.images[eq.id] ?? []) : [];
+                const displayPhotos: Array<{ src: string; isSigned: boolean }> =
+                  signedItems.length > 0
+                    ? signedItems.map((item) => ({ src: item.url, isSigned: true }))
+                    : !isSignedLoading && localPhotos.length > 0
+                      ? localPhotos.map((src) => ({ src, isSigned: false }))
+                      : [];
+                const hasUnresolvedPaths = rawPhotos.length > 0 && localPhotos.length === 0;
                 const savedGrade = existingGrades.find((g) => g.questionId === eq.id);
                 const savedFeedbackText = savedGrade?.stepFeedback ?? savedGrade?.feedback ?? "";
+                const steps = view.stepsMap[eq.id] ?? [];
                 // Cờ được giữ nguyên khi gõ; câu chỉ coi là cần chấm khi ô điểm đang trống, nên gõ rồi xóa trắng vẫn bị chặn
                 const needsReview =
                   Boolean(view.needsReviewMap[eq.id]) && (view.scores[eq.id] ?? "").trim() === "";
@@ -4137,6 +4503,22 @@ function EssayGradingDrawer({
                       </div>
                     </div>
 
+                    {steps.length > 0 ? (
+                      <div className="space-y-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 text-[11px] text-[#334155]">
+                        <p className="font-semibold text-[#64748B]">Gợi ý chia bước (AI)</p>
+                        {steps.map((step, stepIdx) => (
+                          <div key={stepIdx} className="flex items-start justify-between gap-2">
+                            <span className="min-w-0 flex-1">
+                              {step.name || `Bước ${stepIdx + 1}`}
+                            </span>
+                            <span className="shrink-0 font-bold text-[#0F172A] tabular-nums">
+                              {formatScore(step.earned)}/{formatScore(step.max)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
                     <textarea
                       rows={2}
                       value={view.feedbacks[eq.id] ?? savedFeedbackText}
@@ -4162,8 +4544,45 @@ function EssayGradingDrawer({
                       </div>
                     ) : null}
 
-                    {photos.length === 0 ? (
-                      !answerText ? (
+                    {displayPhotos.length === 0 ? (
+                      isSignedLoading ? (
+                        <div className="flex items-center gap-2 rounded-lg bg-[#F8FAFC] px-3 py-2 text-xs text-[#64748B]">
+                          <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[#2563EB]" />
+                          <span>Đang tải ảnh bài làm...</span>
+                        </div>
+                      ) : signedState.key === studentKey &&
+                        (signedState.status === "error" ||
+                          signedState.status === "unauthorized") ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B]">
+                          <span>{signedState.error || "Chưa tải được ảnh bài làm."}</span>
+                          {signedState.status === "error" ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                reloadSignedImages();
+                              }}
+                              className="cursor-pointer font-semibold underline"
+                            >
+                              Thử lại
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : hasUnresolvedPaths ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E]">
+                          <span>Không tải được ảnh bài làm trên hệ thống.</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              reloadSignedImages();
+                            }}
+                            className="cursor-pointer font-semibold underline"
+                          >
+                            Thử lại
+                          </button>
+                        </div>
+                      ) : !answerText ? (
                         <div className="flex items-center gap-2 rounded-lg bg-[#F8FAFC] px-3 py-2 text-xs text-[#94A3B8]">
                           <ImageIcon className="h-3.5 w-3.5 shrink-0" />
                           <span>Chưa có ảnh bài làm</span>
@@ -4172,55 +4591,76 @@ function EssayGradingDrawer({
                     ) : (
                       <div
                         className={`grid gap-2 ${
-                          photos.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
+                          displayPhotos.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
                         }`}
                       >
-                        {photos.map((src, imgIdx) => {
+                        {displayPhotos.map((photo, imgIdx) => {
                           const rotKey = `${eq.id}-${imgIdx}`;
                           const deg = view.rotations[rotKey] ?? 0;
+                          const isBroken = Boolean(brokenImages[rotKey]);
                           return (
                             <div
-                              key={imgIdx}
+                              key={`${rotKey}-${photo.isSigned ? "s" : "l"}`}
                               className="group relative flex h-60 items-center justify-center overflow-hidden rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]"
                             >
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img
-                                src={src}
-                                alt={`Bài làm câu ${qIdx + 1}`}
-                                onClick={() => setZoomImg(src)}
-                                style={{ transform: `rotate(${deg}deg)` }}
-                                className="max-h-full max-w-full cursor-zoom-in object-contain transition-transform"
-                              />
-                              <div className="absolute top-2 right-2 flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white/95 p-0.5 shadow-xs">
-                                <button
-                                  type="button"
-                                  aria-label="Xoay ảnh"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    updateDraft((base) => ({
-                                      ...base,
-                                      rotations: {
-                                        ...base.rotations,
-                                        [rotKey]: ((base.rotations[rotKey] ?? 0) + 90) % 360,
-                                      },
-                                    }));
-                                  }}
-                                  className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#334155] hover:bg-[#F1F5F9]"
-                                >
-                                  <RotateCw className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Phóng to ảnh"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setZoomImg(src);
-                                  }}
-                                  className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#2563EB] hover:bg-[#EFF6FF]"
-                                >
-                                  <ZoomIn className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
+                              {isBroken ? (
+                                <div className="flex flex-col items-center gap-2 px-3 text-center text-xs text-[#64748B]">
+                                  <ImageIcon className="h-5 w-5 text-[#94A3B8]" />
+                                  <span>Không tải được ảnh bài làm.</span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      reloadSignedImages();
+                                    }}
+                                    className="cursor-pointer font-semibold text-[#2563EB] hover:underline"
+                                  >
+                                    Thử lại
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={photo.src}
+                                    alt={`Bài làm câu ${qIdx + 1}`}
+                                    onClick={() => setZoomImg(photo.src)}
+                                    onError={() => handleEssayImgError(rotKey, photo.isSigned)}
+                                    style={{ transform: `rotate(${deg}deg)` }}
+                                    className="max-h-full max-w-full cursor-zoom-in object-contain transition-transform"
+                                  />
+                                  <div className="absolute top-2 right-2 flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white/95 p-0.5 shadow-xs">
+                                    <button
+                                      type="button"
+                                      aria-label="Xoay ảnh"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        updateDraft((base) => ({
+                                          ...base,
+                                          rotations: {
+                                            ...base.rotations,
+                                            [rotKey]: ((base.rotations[rotKey] ?? 0) + 90) % 360,
+                                          },
+                                        }));
+                                      }}
+                                      className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#334155] hover:bg-[#F1F5F9]"
+                                    >
+                                      <RotateCw className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label="Phóng to ảnh"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setZoomImg(photo.src);
+                                      }}
+                                      className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-[#2563EB] hover:bg-[#EFF6FF]"
+                                    >
+                                      <ZoomIn className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </>
+                              )}
                             </div>
                           );
                         })}
@@ -4312,6 +4752,7 @@ function EssayGradingDrawer({
     </div>
   );
 }
+
 function Time24Input({
   hour,
   minute,

@@ -8,6 +8,7 @@ export type ServerSubmission = {
   studentId: string;
   studentName: string;
   submittedAt: string;
+  status?: "submitted" | "ai_graded" | "reviewed" | string;
   answers: {
     part1?: unknown;
     part2?: unknown;
@@ -17,6 +18,10 @@ export type ServerSubmission = {
 };
 
 export const SEEN_SUBMISSIONS_KEY = "nextclass-seen-submissions";
+
+export function seenSubmissionsKey(userId?: string | null): string {
+  return userId ? `${SEEN_SUBMISSIONS_KEY}:${userId}` : SEEN_SUBMISSIONS_KEY;
+}
 
 function isChoice(value: unknown): value is Choice {
   return value === "A" || value === "B" || value === "C" || value === "D";
@@ -40,7 +45,11 @@ function readAnswers(exam: StoredExam, raw: ServerSubmission["answers"]): SheetA
         return value === true || value === false ? value : null;
       });
     }),
-    part3: part3Raw.map((value) => (typeof value === "string" ? value : "")),
+    part3: part3Raw.map((value) => {
+      if (typeof value === "string") return value;
+      if (typeof value === "number" && Number.isFinite(value)) return String(value);
+      return "";
+    }),
   };
 }
 
@@ -72,33 +81,46 @@ export function attemptsToMerge(input: {
   attempts: DemoAttempt[];
   submissions: ServerSubmission[];
 }): DemoAttempt[] {
+  const studentMap = new Map<string, StoredStudent>();
+  for (const item of input.students) {
+    studentMap.set(workspaceStudentId(input.userId, input.exam.classId, item.id), item);
+  }
+
+  const attemptByStudentId = new Map<string, DemoAttempt>();
+  for (const item of input.attempts) {
+    if (item.examId === input.exam.id) {
+      attemptByStudentId.set(item.studentId, item);
+    }
+  }
+
   const next: DemoAttempt[] = [];
   for (const submission of input.submissions) {
-    const student = input.students.find(
-      (item) => workspaceStudentId(input.userId, input.exam.classId, item.id) === submission.studentId,
-    );
+    const student = studentMap.get(submission.studentId);
     if (!student) continue;
-    const existing =
-      input.attempts.find((item) => item.examId === input.exam.id && item.studentId === student.id) ?? null;
+
+    const existing = attemptByStudentId.get(student.id) ?? null;
     if (existing?.manual) continue;
+
     const mapped = attemptFromSubmission(input.exam, student, submission, existing);
     if (!mapped) continue;
-    if (
+
+    const sameSheet =
       existing &&
       JSON.stringify({ part1: existing.part1, part2: existing.part2, part3: existing.part3 }) ===
-        JSON.stringify({ part1: mapped.part1, part2: mapped.part2, part3: mapped.part3 })
-    ) {
-      continue;
-    }
+        JSON.stringify({ part1: mapped.part1, part2: mapped.part2, part3: mapped.part3 });
+    const hasNewComment = Boolean(submission.comment) && !existing?.comment;
+
+    if (sameSheet && !hasNewComment) continue;
     next.push(mapped);
   }
   return next;
 }
 
-export function readSeenSubmissions(): Set<string> {
+export function readSeenSubmissions(userId?: string | null): Set<string> {
   if (typeof window === "undefined") return new Set();
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(SEEN_SUBMISSIONS_KEY) || "[]") as unknown;
+    const key = seenSubmissionsKey(userId);
+    const parsed = JSON.parse(window.localStorage.getItem(key) || "[]") as unknown;
     if (!Array.isArray(parsed)) return new Set();
     return new Set(parsed.filter((item): item is string => typeof item === "string"));
   } catch {
@@ -106,18 +128,22 @@ export function readSeenSubmissions(): Set<string> {
   }
 }
 
-export function markSubmissionsSeen(ids: string[]) {
+export function markSubmissionsSeen(ids: string[], userId?: string | null) {
   if (typeof window === "undefined" || ids.length === 0) return;
   try {
-    const seen = readSeenSubmissions();
+    const key = seenSubmissionsKey(userId);
+    const seen = readSeenSubmissions(userId);
     for (const id of ids) seen.add(id);
-    window.localStorage.setItem(SEEN_SUBMISSIONS_KEY, JSON.stringify([...seen]));
+    window.localStorage.setItem(key, JSON.stringify([...seen]));
   } catch {
     // Bỏ qua khi trình duyệt chặn localStorage
   }
 }
 
-export async function fetchExamSubmissions(serverExamId: string): Promise<
+export async function fetchExamSubmissions(
+  serverExamId: string,
+  signal?: AbortSignal,
+): Promise<
   | { ok: true; submissions: ServerSubmission[] }
   | { ok: false; status: number }
 > {
@@ -125,6 +151,7 @@ export async function fetchExamSubmissions(serverExamId: string): Promise<
     const response = await fetch(`/api/exams/${encodeURIComponent(serverExamId)}/submissions`, {
       cache: "no-store",
       credentials: "same-origin",
+      signal,
     });
     if (!response.ok) return { ok: false, status: response.status };
     const payload = (await response.json()) as { submissions?: ServerSubmission[] };

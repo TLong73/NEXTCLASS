@@ -1,15 +1,38 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, CheckCircle2, Clock, Lock, Send, UserCheck } from "lucide-react";
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Image as ImageIcon,
+  Loader2,
+  Lock,
+  RotateCcw,
+  Send,
+  Trash2,
+  UserCheck,
+  X,
+} from "lucide-react";
 import { ExamFileViewer } from "@/components/exam/ExamFileViewer";
 import { NextClassLogo } from "@/components/NextClassLogo";
-import type { PublicExamOpen } from "@/lib/exam-public";
+import {
+  ESSAY_MAX_IMAGES_PER_EXAM,
+  ESSAY_MAX_IMAGES_PER_QUESTION,
+  ESSAY_UPLOAD_MAX_BYTES,
+  type EssayMimeType,
+  type PublicEssayItem,
+  type PublicExamOpen,
+} from "@/lib/exam-public";
 import { formatScore } from "@/lib/format";
 import type { Choice, SheetAnswers } from "@/lib/grading";
 
 const choices: Choice[] = ["A", "B", "C", "D"];
 const DRAFT_PREFIX = "nextclass:draft:";
+const RAW_IMAGE_LIMIT = 25 * 1024 * 1024;
+const TARGET_JPEG_BYTES = 2.5 * 1024 * 1024;
+const ESSAY_CONTENT_TYPE: EssayMimeType = "image/jpeg";
 
 type NamedStudent = { id: string; name: string; label: string };
 
@@ -51,24 +74,103 @@ type ProgressGroup = {
   nodes: ProgressNode[];
 };
 
+type PersistedEssayImage = {
+  id: string;
+  path: string;
+  name: string;
+  size: number;
+};
+
+type EssayImageItem = PersistedEssayImage & {
+  status: "uploading" | "uploaded" | "error";
+  previewUrl?: string;
+  errorMessage?: string;
+  canRetry?: boolean;
+};
+
+type EssayImagesState = Record<string, EssayImageItem[]>;
+
+type PendingUploadEntry = {
+  blob: Blob;
+  contentType: EssayMimeType;
+  signedUrl?: string;
+  path?: string;
+};
+
+type MissingSummary = {
+  mcq: number;
+  essay: number;
+};
+
+function makeLocalId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function draftKey(slug: string, studentId: string) {
   return `${DRAFT_PREFIX}${slug}:${studentId}`;
 }
 
-function readDraft(slug: string, studentId: string): SheetAnswers | null {
+function sanitizePersistedEssayImages(
+  raw: unknown,
+  studentId: string,
+  validQuestionIds: Set<string>,
+): EssayImagesState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result: EssayImagesState = {};
+  let total = 0;
+
+  for (const [questionId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!validQuestionIds.has(questionId) || !Array.isArray(value)) continue;
+    const restored: EssayImageItem[] = [];
+    for (const item of value) {
+      if (restored.length >= ESSAY_MAX_IMAGES_PER_QUESTION || total >= ESSAY_MAX_IMAGES_PER_EXAM) {
+        break;
+      }
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const path = typeof rec.path === "string" ? rec.path : "";
+      if (!path || !path.includes(`/${studentId}/`)) continue;
+      const id = typeof rec.id === "string" && rec.id ? rec.id : makeLocalId();
+      const name = typeof rec.name === "string" && rec.name ? rec.name : "Ảnh bài làm";
+      const size = typeof rec.size === "number" && Number.isFinite(rec.size) && rec.size >= 0 ? rec.size : 0;
+      restored.push({ id, path, name, size, status: "uploaded" });
+      total += 1;
+    }
+    if (restored.length > 0) result[questionId] = restored;
+  }
+
+  return result;
+}
+
+function readDraft(
+  slug: string,
+  studentId: string,
+  validEssayIds: Set<string>,
+): { sheet: SheetAnswers | null; essayImages: EssayImagesState } {
   try {
     const raw = window.localStorage.getItem(draftKey(slug, studentId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { sheet?: SheetAnswers };
-    return parsed.sheet ?? null;
+    if (!raw) return { sheet: null, essayImages: {} };
+    const parsed = JSON.parse(raw) as { sheet?: SheetAnswers; essayImages?: unknown };
+    return {
+      sheet: parsed.sheet ?? null,
+      essayImages: sanitizePersistedEssayImages(parsed.essayImages, studentId, validEssayIds),
+    };
   } catch {
-    return null;
+    return { sheet: null, essayImages: {} };
   }
 }
 
-function writeDraft(slug: string, studentId: string, sheet: SheetAnswers) {
+function writeDraft(
+  slug: string,
+  studentId: string,
+  sheet: SheetAnswers,
+  essayImages: Record<string, PersistedEssayImage[]>,
+) {
   try {
-    window.localStorage.setItem(draftKey(slug, studentId), JSON.stringify({ sheet }));
+    window.localStorage.setItem(draftKey(slug, studentId), JSON.stringify({ sheet, essayImages }));
   } catch {
     // Bỏ qua khi trình duyệt chặn hoặc hết dung lượng
   }
@@ -80,6 +182,28 @@ function clearDraft(slug: string, studentId: string) {
   } catch {
     // Bỏ qua
   }
+}
+
+function serializeUploadedEssayImages(state: EssayImagesState): Record<string, PersistedEssayImage[]> {
+  const out: Record<string, PersistedEssayImage[]> = {};
+  for (const [questionId, list] of Object.entries(state)) {
+    const uploaded = list
+      .filter((item) => item.status === "uploaded" && item.path)
+      .map(({ id, path, name, size }) => ({ id, path, name, size }));
+    if (uploaded.length > 0) out[questionId] = uploaded;
+  }
+  return out;
+}
+
+function extractUploadedPaths(state: EssayImagesState, essayItems: PublicEssayItem[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const item of essayItems) {
+    const paths = (state[item.id] ?? [])
+      .filter((img) => img.status === "uploaded" && img.path)
+      .map((img) => img.path);
+    if (paths.length > 0) out[item.id] = paths;
+  }
+  return out;
 }
 
 function labelStudents(students: { id: string; name: string }[]): NamedStudent[] {
@@ -134,6 +258,13 @@ function formatCountdown(ms: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MB`;
+}
+
 function hasPart3Answer(raw?: string): boolean {
   if (!raw) return false;
   return raw.replace(/-/g, "").trim().length > 0;
@@ -172,6 +303,168 @@ function alignSheet(exam: PublicExamOpen["exam"], raw: SheetAnswers | null): She
   };
 }
 
+type DecodedSource = {
+  width: number;
+  height: number;
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  cleanup: () => void;
+};
+
+function loadImageElement(file: File): Promise<DecodedSource> {
+  return new Promise((resolve, reject) => {
+    const tempUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+        cleanup: () => URL.revokeObjectURL(tempUrl),
+      });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(tempUrl);
+      reject(new Error("unreadable"));
+    };
+    img.src = tempUrl;
+  });
+}
+
+async function decodeImageFile(file: File): Promise<DecodedSource> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        draw: (ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h),
+        cleanup: () => {
+          try {
+            bitmap.close();
+          } catch {
+            // Bỏ qua
+          }
+        },
+      };
+    } catch {
+      return loadImageElement(file);
+    }
+  }
+  return loadImageElement(file);
+}
+
+function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob || blob.size === 0) {
+          reject(new Error("encode_failed"));
+          return;
+        }
+        resolve(blob);
+      },
+      ESSAY_CONTENT_TYPE,
+      quality,
+    );
+  });
+}
+
+async function compressImageToJpeg(file: File): Promise<Blob> {
+  if (file.type && !file.type.startsWith("image/")) {
+    throw new Error("Tệp này không phải ảnh. Em chọn ảnh JPG, PNG hoặc WebP.");
+  }
+  if (file.size > RAW_IMAGE_LIMIT) {
+    throw new Error("Ảnh gốc quá lớn. Em chụp thường hoặc cắt bớt viền rồi thử lại.");
+  }
+
+  let decoded: DecodedSource;
+  try {
+    decoded = await decodeImageFile(file);
+  } catch {
+    throw new Error("Không đọc được ảnh này. Em chụp lại hoặc chọn ảnh JPG/PNG.");
+  }
+
+  try {
+    if (decoded.width <= 0 || decoded.height <= 0) {
+      throw new Error("Không đọc được kích thước ảnh. Em thử chọn ảnh khác.");
+    }
+
+    const attempts = [
+      { maxEdge: 1600, quality: 0.82 },
+      { maxEdge: 1600, quality: 0.68 },
+      { maxEdge: 1280, quality: 0.65 },
+      { maxEdge: 1024, quality: 0.6 },
+    ];
+
+    let lastBlob: Blob | null = null;
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Trình duyệt chưa xử lý được ảnh. Em thử lại.");
+
+    for (const step of attempts) {
+      const scale = Math.min(1, step.maxEdge / Math.max(decoded.width, decoded.height));
+      const width = Math.max(1, Math.round(decoded.width * scale));
+      const height = Math.max(1, Math.round(decoded.height * scale));
+      canvas.width = width;
+      canvas.height = height;
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, width, height);
+      decoded.draw(ctx, width, height);
+      const blob = await canvasToJpegBlob(canvas, step.quality);
+      lastBlob = blob;
+      if (blob.size <= TARGET_JPEG_BYTES) return blob;
+    }
+
+    if (lastBlob && lastBlob.size <= ESSAY_UPLOAD_MAX_BYTES) {
+      return lastBlob;
+    }
+    throw new Error("Ảnh sau khi nén vẫn lớn hơn 3 MB. Em cắt gọn phần bài làm rồi gửi lại.");
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+type UploadUrlResponse = {
+  files?: Array<{ path: string; token: string; signedUrl: string }>;
+  error?: string;
+  submittedAt?: string | null;
+};
+
+async function requestUploadUrls(
+  slug: string,
+  payload: { studentId: string; questionId: string; count: number; contentType: EssayMimeType },
+): Promise<{ status: number; data: UploadUrlResponse | null }> {
+  const response = await fetch(`/api/thi/${encodeURIComponent(slug)}/upload-url`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = (await response.json().catch(() => null)) as UploadUrlResponse | null;
+  return { status: response.status, data };
+}
+
+async function putSignedImage(signedUrl: string, blob: Blob, contentType: EssayMimeType): Promise<number> {
+  const response = await fetch(signedUrl, {
+    method: "PUT",
+    headers: { "Content-Type": contentType },
+    body: blob,
+  });
+  return response.status;
+}
+
+function submitErrorMessage(errorCode?: string): string {
+  if (errorCode === "too_many_images") {
+    return `Số ảnh tự luận vượt giới hạn (tối đa ${ESSAY_MAX_IMAGES_PER_QUESTION} ảnh mỗi câu, ${ESSAY_MAX_IMAGES_PER_EXAM} ảnh cả bài).`;
+  }
+  if (errorCode === "image_not_found") {
+    return "Có ảnh tự luận chưa lưu đủ trên hệ thống. Em xóa ảnh đó, tải lại rồi nộp bài.";
+  }
+  if (errorCode === "invalid_essay_images" || errorCode === "invalid_image_path") {
+    return "Danh sách ảnh tự luận không hợp lệ. Em xóa ảnh lỗi rồi tải lại trước khi nộp.";
+  }
+  return "Chưa nộp được bài. Em kiểm tra mạng rồi bấm Nộp lại.";
+}
+
 function StatusScreen({
   icon,
   title,
@@ -207,33 +500,68 @@ export function TakeExam({ slug }: { slug: string }) {
   const [nameLocked, setNameLocked] = useState(false);
   const [nameError, setNameError] = useState(false);
   const [sheet, setSheet] = useState<SheetAnswers | null>(null);
+  const [essayImages, setEssayImages] = useState<EssayImagesState>({});
+  const [essayNotices, setEssayNotices] = useState<Record<string, string>>({});
+  const [lightbox, setLightbox] = useState<{ url: string; label: string } | null>(null);
   const [done, setDone] = useState(false);
   const [submittedAt, setSubmittedAt] = useState("");
+  const [submittedEssayCount, setSubmittedEssayCount] = useState(0);
   const [result, setResult] = useState<SubmitResult | null>(null);
-  const [confirmUnanswered, setConfirmUnanswered] = useState<number | null>(null);
+  const [confirmUnanswered, setConfirmUnanswered] = useState<MissingSummary | null>(null);
   const [submitError, setSubmitError] = useState("");
   const [alreadyNote, setAlreadyNote] = useState("");
   const [sending, setSending] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
   const sendingRef = useRef(false);
+  const activeStudentIdRef = useRef("");
+const retryBlobsRef = useRef(new Map());
+
+
+  const previewUrlsRef = useRef<Set<string>>(new Set());
   const mobileStudentRef = useRef<HTMLDivElement | null>(null);
   const desktopStudentRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    activeStudentIdRef.current = studentId;
+  }, [studentId]);
+
+  useEffect(() => {
+    const previewUrls = previewUrlsRef.current;
+    const retryBlobs = retryBlobsRef.current;
+    return () => {
+      previewUrls.forEach((url) => URL.revokeObjectURL(url));
+      previewUrls.clear();
+      retryBlobs.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
+  function clearEssayMemory() {
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlsRef.current.clear();
+    retryBlobsRef.current.clear();
+  }
+
   useEffect(() => {
     let cancelled = false;
     setLoad({ kind: "loading" });
     setDone(false);
     setResult(null);
+    setSubmittedEssayCount(0);
     setSubmitError("");
     setAlreadyNote("");
     setStudentId("");
     setNameLocked(false);
     setSheet(null);
+    setEssayImages({});
+    setEssayNotices({});
+    setLightbox(null);
+    clearEssayMemory();
 
     async function loadExam() {
       try {
@@ -247,7 +575,9 @@ export function TakeExam({ slug }: { slug: string }) {
           setLoad({ kind: "unavailable" });
           return;
         }
-        const payload = (await response.json()) as PublicExamOpen | { status: "not_open" | "closed"; title: string; opensAt: string | null; closesAt: string | null };
+        const payload = (await response.json()) as
+          | PublicExamOpen
+          | { status: "not_open" | "closed"; title: string; opensAt: string | null; closesAt: string | null };
         if (cancelled) return;
         if (payload.status === "not_open") {
           setLoad({ kind: "not_open", title: payload.title, opensAt: payload.opensAt });
@@ -275,17 +605,47 @@ export function TakeExam({ slug }: { slug: string }) {
   }, [slug, reloadTick]);
 
   const openExam = load.kind === "open" ? load.payload.exam : null;
+  const essayItems = useMemo(() => openExam?.essay ?? [], [openExam]);
+  const validEssayIds = useMemo(() => new Set(essayItems.map((item) => item.id)), [essayItems]);
   const students = useMemo(
     () => (load.kind === "open" ? labelStudents(load.payload.students) : []),
     [load],
   );
   const student = students.find((item) => item.id === studentId) ?? null;
-  const activeSheet = openExam ? alignSheet(openExam, sheet) : null;
+  const activeSheet = useMemo(
+    () => (openExam ? alignSheet(openExam, sheet) : null),
+    [openExam, sheet],
+  );
+  const serializedEssayDraft = useMemo(
+    () => serializeUploadedEssayImages(essayImages),
+    [essayImages],
+  );
+
+  const uploadingImageCount = useMemo(
+    () =>
+      Object.values(essayImages).reduce(
+        (sum, list) => sum + list.filter((img) => img.status === "uploading").length,
+        0,
+      ),
+    [essayImages],
+  );
+  const errorImageCount = useMemo(
+    () =>
+      Object.values(essayImages).reduce(
+        (sum, list) => sum + list.filter((img) => img.status === "error").length,
+        0,
+      ),
+    [essayImages],
+  );
+  const totalEssayCards = useMemo(
+    () => Object.values(essayImages).reduce((sum, list) => sum + list.length, 0),
+    [essayImages],
+  );
 
   useEffect(() => {
     if (load.kind !== "open" || done || !studentId || !activeSheet) return;
-    writeDraft(slug, studentId, activeSheet);
-  }, [load.kind, done, slug, studentId, activeSheet]);
+    writeDraft(slug, studentId, activeSheet, serializedEssayDraft);
+  }, [load.kind, done, slug, studentId, activeSheet, serializedEssayDraft]);
 
   const closeMs = load.kind === "open" && load.payload.closesAt ? Date.parse(load.payload.closesAt) : Number.NaN;
   const remainingMs = Number.isFinite(closeMs) ? closeMs - nowMs : null;
@@ -312,19 +672,376 @@ export function TakeExam({ slug }: { slug: string }) {
 
   function pickStudent(nextId: string) {
     if (!openExam) return;
+    if (nextId === studentId && nextId) {
+      setNameLocked(true);
+      return;
+    }
+    clearEssayMemory();
+    setEssayNotices({});
+    setLightbox(null);
+    setAlreadyNote("");
+    setSubmitError("");
     if (!nextId) {
       setStudentId("");
       setNameLocked(false);
       setSheet(blankSheet(openExam));
+      setEssayImages({});
       return;
     }
     setStudentId(nextId);
     setNameLocked(true);
     setNameError(false);
-    setAlreadyNote("");
+    const draft = readDraft(slug, nextId, validEssayIds);
+    setSheet(draft.sheet ? alignSheet(openExam, draft.sheet) : alignSheet(openExam, sheet));
+    setEssayImages(draft.essayImages);
+  }
+
+  function patchEssayItem(questionId: string, localId: string, patch: Partial<EssayImageItem>) {
+    setEssayImages((current) => {
+      const list = current[questionId];
+      if (!list) return current;
+      return {
+        ...current,
+        [questionId]: list.map((item) => (item.id === localId ? { ...item, ...patch } : item)),
+      };
+    });
+  }
+
+  function removeEssayItem(questionId: string, localId: string) {
+    retryBlobsRef.current.delete(localId);
+    setEssayNotices((current) => {
+      if (!current[questionId]) return current;
+      const next = { ...current };
+      delete next[questionId];
+      return next;
+    });
+    setEssayImages((current) => {
+      const list = current[questionId];
+      if (!list) return current;
+      const target = list.find((item) => item.id === localId);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+        previewUrlsRef.current.delete(target.previewUrl);
+        setLightbox((prev) => (prev?.url === target.previewUrl ? null : prev));
+      }
+      const nextList = list.filter((item) => item.id !== localId);
+      const next = { ...current };
+      if (nextList.length > 0) next[questionId] = nextList;
+      else delete next[questionId];
+      return next;
+    });
+  }
+
+  function clearUploadingBatch(questionId: string, localIds: Set<string>) {
+    localIds.forEach((localId) => retryBlobsRef.current.delete(localId));
+    setEssayImages((current) => {
+      const list = current[questionId];
+      if (!list) return current;
+      for (const item of list) {
+        if (localIds.has(item.id) && item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+          previewUrlsRef.current.delete(item.previewUrl);
+        }
+      }
+      const nextList = list.filter((item) => !localIds.has(item.id));
+      const next = { ...current };
+      if (nextList.length > 0) next[questionId] = nextList;
+      else delete next[questionId];
+      return next;
+    });
+  }
+
+  async function handlePickEssayFiles(questionId: string, fileList: FileList | null) {
+    const rawFiles = Array.from(fileList ?? []);
+    if (rawFiles.length === 0 || !openExam) return;
+
+    if (!student) {
+      warnMissingName();
+      return;
+    }
+
+    const targetStudentId = student.id;
+    const currentList = essayImages[questionId] ?? [];
+    const roomQuestion = Math.max(0, ESSAY_MAX_IMAGES_PER_QUESTION - currentList.length);
+    const roomExam = Math.max(0, ESSAY_MAX_IMAGES_PER_EXAM - totalEssayCards);
+    const allowed = Math.min(roomQuestion, roomExam);
+
+    if (allowed <= 0) {
+      setEssayNotices((current) => ({
+        ...current,
+        [questionId]:
+          roomQuestion <= 0
+            ? `Câu này đã đủ ${ESSAY_MAX_IMAGES_PER_QUESTION} ảnh.`
+            : `Cả bài đã đủ ${ESSAY_MAX_IMAGES_PER_EXAM} ảnh.`,
+      }));
+      return;
+    }
+
+    const selected = rawFiles.slice(0, allowed);
+    setEssayNotices((current) => {
+      const next = { ...current };
+      if (rawFiles.length > allowed) {
+        next[questionId] = `Chỉ tải ${allowed} ảnh đầu vì vượt giới hạn.`;
+      } else {
+        delete next[questionId];
+      }
+      return next;
+    });
     setSubmitError("");
-    const draft = readDraft(slug, nextId);
-    setSheet(draft ? alignSheet(openExam, draft) : alignSheet(openExam, sheet));
+    setAlreadyNote("");
+
+    const placeholders: EssayImageItem[] = selected.map((file) => ({
+      id: makeLocalId(),
+      path: "",
+      name: file.name || "Ảnh bài làm",
+      size: file.size,
+      status: "uploading",
+    }));
+
+    setEssayImages((current) => ({
+      ...current,
+      [questionId]: [...(current[questionId] ?? []), ...placeholders],
+    }));
+
+    const prepared: Array<{ localId: string; blob: Blob }> = [];
+
+    for (let i = 0; i < selected.length; i += 1) {
+      const file = selected[i];
+      const localId = placeholders[i].id;
+      try {
+        const blob = await compressImageToJpeg(file);
+        if (activeStudentIdRef.current !== targetStudentId) return;
+        const previewUrl = URL.createObjectURL(blob);
+        previewUrlsRef.current.add(previewUrl);
+        retryBlobsRef.current.set(localId, { blob, contentType: ESSAY_CONTENT_TYPE });
+        patchEssayItem(questionId, localId, {
+          previewUrl,
+          size: blob.size,
+          status: "uploading",
+          errorMessage: undefined,
+          canRetry: false,
+        });
+        prepared.push({ localId, blob });
+      } catch (err) {
+        if (activeStudentIdRef.current !== targetStudentId) return;
+        const message = err instanceof Error ? err.message : "Không đọc được ảnh này.";
+        patchEssayItem(questionId, localId, {
+          status: "error",
+          errorMessage: message,
+          canRetry: false,
+        });
+      }
+    }
+
+    if (prepared.length === 0) return;
+
+    let uploadRes: { status: number; data: UploadUrlResponse | null };
+    try {
+      uploadRes = await requestUploadUrls(slug, {
+        studentId: targetStudentId,
+        questionId,
+        count: prepared.length,
+        contentType: ESSAY_CONTENT_TYPE,
+      });
+    } catch {
+      if (activeStudentIdRef.current !== targetStudentId) return;
+      for (const item of prepared) {
+        patchEssayItem(questionId, item.localId, {
+          status: "error",
+          errorMessage: "Chưa kết nối được máy chủ. Em bấm Thử lại.",
+          canRetry: true,
+        });
+      }
+      return;
+    }
+
+    if (activeStudentIdRef.current !== targetStudentId) return;
+
+    if (uploadRes.status === 409) {
+      clearUploadingBatch(questionId, new Set(prepared.map((item) => item.localId)));
+      const clock = formatClock(uploadRes.data?.submittedAt) || formatClock(new Date().toISOString());
+      setAlreadyNote(`Bài của em đã nộp lúc ${clock}. Nếu em chọn nhầm tên, báo thầy cô.`);
+      return;
+    }
+
+    if (uploadRes.status === 403) {
+      clearUploadingBatch(questionId, new Set(prepared.map((item) => item.localId)));
+      setLoad({ kind: "closed", title: openExam.title });
+      return;
+    }
+
+    if (uploadRes.status !== 200 || !Array.isArray(uploadRes.data?.files) || uploadRes.data.files.length !== prepared.length) {
+      const tooMany = uploadRes.data?.error === "too_many_images";
+      for (const item of prepared) {
+        if (tooMany) retryBlobsRef.current.delete(item.localId);
+        patchEssayItem(questionId, item.localId, {
+          status: "error",
+          errorMessage: tooMany
+            ? "Đã quá số lần tải ảnh cho câu này. Em báo thầy cô nếu cần đổi ảnh."
+            : "Chưa xin được quyền tải ảnh. Em bấm Thử lại.",
+          canRetry: !tooMany,
+        });
+      }
+      return;
+    }
+
+    const targets = uploadRes.data.files;
+    for (let i = 0; i < prepared.length; i += 1) {
+      const { localId, blob } = prepared[i];
+      const target = targets[i];
+      const pending = retryBlobsRef.current.get(localId);
+      if (pending) {
+        pending.signedUrl = target.signedUrl;
+        pending.path = target.path;
+      }
+
+      try {
+        const putStatus = await putSignedImage(target.signedUrl, blob, ESSAY_CONTENT_TYPE);
+        if (activeStudentIdRef.current !== targetStudentId) return;
+        if (putStatus >= 200 && putStatus < 300) {
+          retryBlobsRef.current.delete(localId);
+          patchEssayItem(questionId, localId, {
+            path: target.path,
+            status: "uploaded",
+            errorMessage: undefined,
+            canRetry: false,
+          });
+        } else {
+          patchEssayItem(questionId, localId, {
+            status: "error",
+            errorMessage: "Chưa tải được ảnh lên. Em bấm Thử lại.",
+            canRetry: true,
+          });
+        }
+      } catch {
+        if (activeStudentIdRef.current !== targetStudentId) return;
+        patchEssayItem(questionId, localId, {
+          status: "error",
+          errorMessage: "Mạng yếu nên chưa tải xong. Em bấm Thử lại.",
+          canRetry: true,
+        });
+      }
+    }
+  }
+
+  async function retryEssayItem(questionId: string, localId: string) {
+    if (!openExam || !student) {
+      warnMissingName();
+      return;
+    }
+    const cached = retryBlobsRef.current.get(localId);
+    if (!cached) {
+      patchEssayItem(questionId, localId, {
+        status: "error",
+        errorMessage: "Em xóa ảnh này rồi chọn lại giúp thầy cô.",
+        canRetry: false,
+      });
+      return;
+    }
+
+    const targetStudentId = student.id;
+    setSubmitError("");
+    patchEssayItem(questionId, localId, {
+      status: "uploading",
+      errorMessage: undefined,
+      canRetry: false,
+    });
+
+    if (cached.signedUrl && cached.path) {
+      try {
+        const reuseStatus = await putSignedImage(cached.signedUrl, cached.blob, cached.contentType);
+        if (activeStudentIdRef.current !== targetStudentId) return;
+        if (reuseStatus >= 200 && reuseStatus < 300) {
+          retryBlobsRef.current.delete(localId);
+          patchEssayItem(questionId, localId, {
+            path: cached.path,
+            status: "uploaded",
+            errorMessage: undefined,
+            canRetry: false,
+          });
+          return;
+        }
+      } catch {
+        if (activeStudentIdRef.current !== targetStudentId) return;
+      }
+    }
+
+    let uploadRes: { status: number; data: UploadUrlResponse | null };
+    try {
+      uploadRes = await requestUploadUrls(slug, {
+        studentId: targetStudentId,
+        questionId,
+        count: 1,
+        contentType: cached.contentType,
+      });
+    } catch {
+      if (activeStudentIdRef.current !== targetStudentId) return;
+      patchEssayItem(questionId, localId, {
+        status: "error",
+        errorMessage: "Chưa kết nối được máy chủ. Em bấm Thử lại.",
+        canRetry: true,
+      });
+      return;
+    }
+
+    if (activeStudentIdRef.current !== targetStudentId) return;
+
+    if (uploadRes.status === 409) {
+      clearUploadingBatch(questionId, new Set([localId]));
+      const clock = formatClock(uploadRes.data?.submittedAt) || formatClock(new Date().toISOString());
+      setAlreadyNote(`Bài của em đã nộp lúc ${clock}. Nếu em chọn nhầm tên, báo thầy cô.`);
+      return;
+    }
+
+    if (uploadRes.status === 403) {
+      clearUploadingBatch(questionId, new Set([localId]));
+      setLoad({ kind: "closed", title: openExam.title });
+      return;
+    }
+
+    const target = uploadRes.data?.files?.[0];
+    if (uploadRes.status !== 200 || !target) {
+      const tooMany = uploadRes.data?.error === "too_many_images";
+      if (tooMany) retryBlobsRef.current.delete(localId);
+      patchEssayItem(questionId, localId, {
+        status: "error",
+        errorMessage: tooMany
+          ? "Đã quá số lần tải ảnh cho câu này. Em báo thầy cô nếu cần đổi ảnh."
+          : "Chưa tải lại được ảnh. Em kiểm tra mạng rồi thử lại.",
+        canRetry: !tooMany,
+      });
+      return;
+    }
+
+    cached.signedUrl = target.signedUrl;
+    cached.path = target.path;
+
+    try {
+      const putStatus = await putSignedImage(target.signedUrl, cached.blob, cached.contentType);
+      if (activeStudentIdRef.current !== targetStudentId) return;
+      if (putStatus >= 200 && putStatus < 300) {
+        retryBlobsRef.current.delete(localId);
+        patchEssayItem(questionId, localId, {
+          path: target.path,
+          status: "uploaded",
+          errorMessage: undefined,
+          canRetry: false,
+        });
+      } else {
+        patchEssayItem(questionId, localId, {
+          status: "error",
+          errorMessage: "Chưa tải được ảnh lên. Em bấm Thử lại.",
+          canRetry: true,
+        });
+      }
+    } catch {
+      if (activeStudentIdRef.current !== targetStudentId) return;
+      patchEssayItem(questionId, localId, {
+        status: "error",
+        errorMessage: "Mạng yếu nên chưa tải xong. Em bấm Thử lại.",
+        canRetry: true,
+      });
+    }
   }
 
   async function executeSubmit() {
@@ -345,12 +1062,18 @@ export function TakeExam({ slug }: { slug: string }) {
       part2: activeSheet.part2.map((row) => [row[0] ?? null, row[1] ?? null, row[2] ?? null, row[3] ?? null]),
       part3: activeSheet.part3.map((value) => cleanPart3(value)),
     };
+    const essayPaths = extractUploadedPaths(essayImages, essayItems);
+    const uploadedCount = Object.values(essayPaths).reduce((sum, list) => sum + list.length, 0);
 
     try {
       const response = await fetch(`/api/thi/${encodeURIComponent(slug)}/submit`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ studentId: student.id, answers }),
+        body: JSON.stringify({
+          studentId: student.id,
+          answers,
+          ...(Object.keys(essayPaths).length > 0 ? { essayImages: essayPaths } : {}),
+        }),
       });
       const payload = (await response.json().catch(() => null)) as
         | { ok?: boolean; submittedAt?: string; result?: SubmitResult; error?: string }
@@ -358,6 +1081,8 @@ export function TakeExam({ slug }: { slug: string }) {
 
       if (response.status === 200 && payload?.ok === true && payload.result) {
         clearDraft(slug, student.id);
+        clearEssayMemory();
+        setSubmittedEssayCount(uploadedCount);
         setSubmittedAt(payload.submittedAt ?? new Date().toISOString());
         setResult(payload.result);
         setDone(true);
@@ -375,7 +1100,7 @@ export function TakeExam({ slug }: { slug: string }) {
         return;
       }
 
-      setSubmitError("Chưa nộp được bài. Em kiểm tra mạng rồi bấm Nộp lại.");
+      setSubmitError(submitErrorMessage(payload?.error));
     } catch {
       setSubmitError("Chưa nộp được bài. Em kiểm tra mạng rồi bấm Nộp lại.");
     } finally {
@@ -391,10 +1116,22 @@ export function TakeExam({ slug }: { slug: string }) {
       return;
     }
     if (!openExam || !activeSheet) return;
+    if (uploadingImageCount > 0) {
+      setSubmitError("Đang tải ảnh tự luận, em chờ vài giây rồi bấm Nộp bài.");
+      return;
+    }
+    if (errorImageCount > 0) {
+      setSubmitError("Còn ảnh tự luận chưa tải lên được. Em bấm Thử lại hoặc xóa ảnh lỗi trước khi nộp bài.");
+      return;
+    }
 
-    const missing = countMissing(activeSheet);
-    if (missing > 0) {
-      setConfirmUnanswered(missing);
+    const mcq = countMissingMcq(activeSheet);
+    const essay = essayItems.filter(
+      (item) => !(essayImages[item.id] ?? []).some((img) => img.status === "uploaded"),
+    ).length;
+
+    if (mcq > 0 || essay > 0) {
+      setConfirmUnanswered({ mcq, essay });
       return;
     }
     void executeSubmit();
@@ -479,11 +1216,13 @@ export function TakeExam({ slug }: { slug: string }) {
   const hasPart2 = exam.part2.length > 0;
   const hasPart3 = exam.part3.length > 0;
   const hasEssay = exam.hasEssay;
+  const hasEssayUpload = hasEssay && essayItems.length > 0;
   const partSections: string[] = [];
   if (hasPart1) partSections.push("Trắc nghiệm");
   if (hasPart2) partSections.push("Đúng / Sai");
   if (hasPart3) partSections.push("Trả lời ngắn");
-  const romanNumerals = ["I", "II", "III"];
+  if (hasEssayUpload) partSections.push("Tự luận");
+  const romanNumerals = ["I", "II", "III", "IV"];
   const getSectionHeading = (label: string) => {
     const idx = partSections.indexOf(label);
     return idx >= 0 ? `Phần ${romanNumerals[idx]} · ${label}` : label;
@@ -520,14 +1259,32 @@ export function TakeExam({ slug }: { slug: string }) {
       })),
     });
   }
+  if (hasEssayUpload) {
+    progressGroups.push({
+      title: getSectionHeading("Tự luận"),
+      nodes: essayItems.map((item, index) => ({
+        key: `es-${index}`,
+        label: `${index + 1}`,
+        done: (essayImages[item.id] ?? []).some((img) => img.status === "uploaded"),
+      })),
+    });
+  }
 
   const allNodes = progressGroups.flatMap((group) => group.nodes);
   const completedCount = allNodes.filter((node) => node.done).length;
   const progressPercent = allNodes.length > 0 ? Math.round((completedCount / allNodes.length) * 100) : 0;
-  const submitLabel = sending ? "Đang nộp..." : submitError ? "Nộp lại" : "Nộp bài";
+  const submitLabel = sending
+    ? "Đang nộp..."
+    : uploadingImageCount > 0
+      ? "Đang tải ảnh..."
+      : submitError
+        ? "Nộp lại"
+        : "Nộp bài";
+  const submitDisabled = sending || uploadingImageCount > 0;
 
   if (done && student && result) {
     const revealed = result.questions.filter((question) => question.solution);
+    const hasMcqScore = result.maxTotal > 0;
     return (
       <main className="min-h-screen overflow-x-hidden bg-[#F8FAFC] px-4 py-8 text-[#0F172A]">
         <div className="mx-auto max-w-lg min-w-0">
@@ -540,29 +1297,43 @@ export function TakeExam({ slug }: { slug: string }) {
             <h1 className="font-heading mt-2 text-xl font-extrabold text-[#0F172A] sm:text-2xl">{student.label}</h1>
             <p className="mt-0.5 text-base text-[#64748B]">{exam.title}</p>
 
-            <div className="mt-5 rounded-2xl border border-[#DBEAFE] bg-[#EFF6FF]/60 p-4">
-              <p className="text-xs font-bold text-[#2563EB] uppercase">Điểm trắc nghiệm</p>
-              <div className="mt-1 flex items-baseline gap-1.5">
-                <span className="font-heading text-4xl font-extrabold text-[#0F172A] tabular-nums">
-                  {formatScore(result.total)}
-                </span>
-                <span className="text-base font-semibold text-[#64748B]">/ {formatScore(result.maxTotal)}</span>
+            {hasMcqScore ? (
+              <div className="mt-5 rounded-2xl border border-[#DBEAFE] bg-[#EFF6FF]/60 p-4">
+                <p className="text-xs font-bold text-[#2563EB] uppercase">Điểm trắc nghiệm</p>
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className="font-heading text-4xl font-extrabold text-[#0F172A] tabular-nums">
+                    {formatScore(result.total)}
+                  </span>
+                  <span className="text-base font-semibold text-[#64748B]">/ {formatScore(result.maxTotal)}</span>
+                </div>
+                <p className="mt-2 text-sm font-medium text-[#475569]">
+                  {[
+                    hasPart1 ? `Phần I: ${formatScore(result.part1)}/${formatScore(result.part1Max)}` : "",
+                    hasPart2 ? `Phần II: ${formatScore(result.part2)}/${formatScore(result.part2Max)}` : "",
+                    hasPart3 ? `Phần III: ${formatScore(result.part3)}/${formatScore(result.part3Max)}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
               </div>
-              <p className="mt-2 text-sm font-medium text-[#475569]">
-                {[
-                  hasPart1 ? `Phần I: ${formatScore(result.part1)}/${formatScore(result.part1Max)}` : "",
-                  hasPart2 ? `Phần II: ${formatScore(result.part2)}/${formatScore(result.part2Max)}` : "",
-                  hasPart3 ? `Phần III: ${formatScore(result.part3)}/${formatScore(result.part3Max)}` : "",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-            </div>
+            ) : null}
 
             {hasEssay ? (
-              <p className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-base leading-6 text-[#334155]">
-                Phần tự luận làm trên giấy theo hướng dẫn của thầy cô.
-              </p>
+              hasEssayUpload ? (
+                submittedEssayCount > 0 ? (
+                  <p className="mt-4 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] p-3.5 text-base leading-6 text-[#166534]">
+                    Đã nhận {submittedEssayCount} ảnh bài làm tự luận. Thầy cô sẽ chấm và gửi điểm sau.
+                  </p>
+                ) : (
+                  <p className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-base leading-6 text-[#334155]">
+                    Chưa đính kèm ảnh tự luận. Nếu em làm trên giấy, nộp lại cho thầy cô theo hướng dẫn.
+                  </p>
+                )
+              ) : (
+                <p className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-base leading-6 text-[#334155]">
+                  Phần tự luận làm trên giấy theo hướng dẫn của thầy cô.
+                </p>
+              )
             ) : null}
 
             {revealed.length > 0 ? (
@@ -590,7 +1361,11 @@ export function TakeExam({ slug }: { slug: string }) {
       }
     >
       <header className="shrink-0 border-b border-[#E2E8F0] bg-white">
-        <div className={`mx-auto flex items-center justify-between gap-2 px-3.5 py-3 sm:px-5 ${withFile ? "max-w-none" : "max-w-5xl"}`}>
+        <div
+          className={`mx-auto flex items-center justify-between gap-2 px-3.5 py-3 sm:px-5 ${
+            withFile ? "max-w-none" : "max-w-5xl"
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-2.5">
             <NextClassLogo size="sm" />
             <span className="h-4 w-px shrink-0 bg-[#E2E8F0]" />
@@ -615,7 +1390,13 @@ export function TakeExam({ slug }: { slug: string }) {
             />
           </div>
         ) : null}
-        <div className={withFile ? "flex min-w-0 flex-col lg:col-span-5 lg:h-full lg:min-h-0" : "mx-auto max-w-5xl min-w-0 px-3.5 pt-4 sm:px-5 sm:pt-5"}>
+        <div
+          className={
+            withFile
+              ? "flex min-w-0 flex-col lg:col-span-5 lg:h-full lg:min-h-0"
+              : "mx-auto max-w-5xl min-w-0 px-3.5 pt-4 sm:px-5 sm:pt-5"
+          }
+        >
           {withFile ? (
             <div className="hidden shrink-0 border-b border-[#E2E8F0] bg-white px-3.5 py-3 lg:block">
               <div className="flex items-start justify-between gap-3">
@@ -632,6 +1413,7 @@ export function TakeExam({ slug }: { slug: string }) {
                   students={students}
                   nameLocked={nameLocked}
                   nameError={nameError}
+                  lockDisabled={uploadingImageCount > 0}
                   compact
                   onUnlock={() => setNameLocked(false)}
                   onPick={pickStudent}
@@ -652,6 +1434,7 @@ export function TakeExam({ slug }: { slug: string }) {
                 students={students}
                 nameLocked={nameLocked}
                 nameError={nameError}
+                lockDisabled={uploadingImageCount > 0}
                 onUnlock={() => setNameLocked(false)}
                 onPick={pickStudent}
               />
@@ -701,7 +1484,7 @@ export function TakeExam({ slug }: { slug: string }) {
                 </div>
               )}
 
-              {hasEssay ? (
+              {hasEssay && !hasEssayUpload ? (
                 <p className="rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3 text-base leading-6 text-[#334155]">
                   Phần tự luận làm trên giấy theo hướng dẫn của thầy cô.
                 </p>
@@ -721,7 +1504,15 @@ export function TakeExam({ slug }: { slug: string }) {
 
               {hasPart1 ? (
                 <Section title={getSectionHeading("Trắc nghiệm")}>
-                  <div className={withFile ? "grid min-w-0 grid-cols-1 gap-3" : exam.part1.length <= 10 ? "grid min-w-0 max-w-md grid-cols-1 gap-3" : "grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"}>
+                  <div
+                    className={
+                      withFile
+                        ? "grid min-w-0 grid-cols-1 gap-3"
+                        : exam.part1.length <= 10
+                          ? "grid min-w-0 max-w-md grid-cols-1 gap-3"
+                          : "grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"
+                    }
+                  >
                     {Array.from({ length: Math.ceil(exam.part1.length / 10) }, (_, groupIndex) => {
                       const start = groupIndex * 10;
                       const items = exam.part1.slice(start, start + 10);
@@ -878,6 +1669,39 @@ export function TakeExam({ slug }: { slug: string }) {
                   </div>
                 </Section>
               ) : null}
+
+              {hasEssayUpload ? (
+                <Section title={getSectionHeading("Tự luận")}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#475569]">
+                    <p>
+                      {student
+                        ? `Chụp thẳng, đủ sáng. Tối đa ${ESSAY_MAX_IMAGES_PER_QUESTION} ảnh mỗi câu.`
+                        : "Chọn tên học sinh trước khi chụp hoặc chọn ảnh bài làm."}
+                    </p>
+                    <span className="shrink-0 text-xs font-bold text-[#64748B] tabular-nums">
+                      Tổng {totalEssayCards}/{ESSAY_MAX_IMAGES_PER_EXAM} ảnh
+                    </span>
+                  </div>
+                  <div className="space-y-3">
+                    {essayItems.map((item, index) => (
+                      <EssayQuestionCard
+                        key={item.id}
+                        anchorId={`es-${index}`}
+                        item={item}
+                        images={essayImages[item.id] ?? []}
+                        notice={essayNotices[item.id] ?? ""}
+                        hasStudent={Boolean(student)}
+                        remainingExamSlots={Math.max(0, ESSAY_MAX_IMAGES_PER_EXAM - totalEssayCards)}
+                        onRequireStudent={warnMissingName}
+                        onPickFiles={(files) => void handlePickEssayFiles(item.id, files)}
+                        onRetry={(localId) => void retryEssayItem(item.id, localId)}
+                        onRemove={(localId) => removeEssayItem(item.id, localId)}
+                        onPreview={(url, label) => setLightbox({ url, label })}
+                      />
+                    ))}
+                  </div>
+                </Section>
+              ) : null}
             </div>
 
             {withFile ? null : (
@@ -893,6 +1717,7 @@ export function TakeExam({ slug }: { slug: string }) {
                     students={students}
                     nameLocked={nameLocked}
                     nameError={nameError}
+                    lockDisabled={uploadingImageCount > 0}
                     compact
                     onUnlock={() => setNameLocked(false)}
                     onPick={pickStudent}
@@ -946,10 +1771,10 @@ export function TakeExam({ slug }: { slug: string }) {
                   <button
                     type="button"
                     onClick={trySubmit}
-                    disabled={sending}
+                    disabled={submitDisabled}
                     className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] text-base font-bold text-white disabled:opacity-60"
                   >
-                    <Send className="h-4 w-4" />
+                    {uploadingImageCount > 0 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                     <span>{submitLabel}</span>
                   </button>
                 </div>
@@ -961,14 +1786,15 @@ export function TakeExam({ slug }: { slug: string }) {
             <div className="hidden shrink-0 items-center gap-3 border-t border-[#E2E8F0] bg-white px-3.5 py-2.5 lg:flex">
               <p className="min-w-0 flex-1 truncate text-sm font-semibold text-[#64748B]">
                 Đã làm {completedCount}/{allNodes.length} câu
+                {uploadingImageCount > 0 ? ` · Đang tải ${uploadingImageCount} ảnh` : ""}
               </p>
               <button
                 type="button"
                 onClick={trySubmit}
-                disabled={sending}
+                disabled={submitDisabled}
                 className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#2563EB] px-4 text-base font-bold text-white disabled:opacity-60"
               >
-                <Send className="h-4 w-4" />
+                {uploadingImageCount > 0 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                 <span>{submitLabel}</span>
               </button>
             </div>
@@ -982,15 +1808,16 @@ export function TakeExam({ slug }: { slug: string }) {
             <p className="truncate text-sm font-bold text-[#0F172A]">{student ? student.label : "Chưa chọn tên học sinh"}</p>
             <p className="text-xs font-medium text-[#64748B] tabular-nums">
               {completedCount}/{allNodes.length} câu
+              {uploadingImageCount > 0 ? ` · Đang tải ${uploadingImageCount} ảnh` : ""}
             </p>
           </div>
           <button
             type="button"
             onClick={trySubmit}
-            disabled={sending}
+            disabled={submitDisabled}
             className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#2563EB] px-5 text-base font-bold text-white disabled:opacity-60"
           >
-            <Send className="h-4 w-4" />
+            {uploadingImageCount > 0 ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             <span>{submitLabel}</span>
           </button>
         </div>
@@ -998,17 +1825,42 @@ export function TakeExam({ slug }: { slug: string }) {
 
       {confirmUnanswered !== null ? (
         <ConfirmSubmitModal
-          missingCount={confirmUnanswered}
+          missing={confirmUnanswered}
           sending={sending}
           onCancel={() => setConfirmUnanswered(null)}
           onConfirm={() => void executeSubmit()}
         />
       ) : null}
+
+      {lightbox ? (
+        <div
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0F172A]/85 p-4"
+          onClick={() => setLightbox(null)}
+        >
+          <div className="flex w-full max-w-2xl items-center justify-between pb-3 text-white">
+            <span className="truncate text-sm font-semibold">{lightbox.label}</span>
+            <button
+              type="button"
+              onClick={() => setLightbox(null)}
+              aria-label="Đóng ảnh xem trước"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/15 text-white"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <img
+            src={lightbox.url}
+            alt={lightbox.label}
+            className="max-h-[80vh] w-auto max-w-full rounded-xl bg-white object-contain"
+            onClick={(event) => event.stopPropagation()}
+          />
+        </div>
+      ) : null}
     </main>
   );
 }
 
-function countMissing(sheet: SheetAnswers): number {
+function countMissingMcq(sheet: SheetAnswers): number {
   let missing = 0;
   for (const value of sheet.part1) if (!isChoice(value)) missing += 1;
   for (const row of sheet.part2) {
@@ -1023,6 +1875,7 @@ function StudentPicker({
   students,
   nameLocked,
   nameError,
+  lockDisabled,
   compact,
   onUnlock,
   onPick,
@@ -1031,6 +1884,7 @@ function StudentPicker({
   students: NamedStudent[];
   nameLocked: boolean;
   nameError: boolean;
+  lockDisabled?: boolean;
   compact?: boolean;
   onUnlock: () => void;
   onPick: (id: string) => void;
@@ -1040,7 +1894,12 @@ function StudentPicker({
       <div className="flex items-center justify-between">
         <span className="text-sm font-bold text-[#334155]">Tên học sinh</span>
         {student && nameLocked ? (
-          <button type="button" onClick={onUnlock} className="min-h-11 px-2 text-sm font-semibold text-[#2563EB]">
+          <button
+            type="button"
+            disabled={lockDisabled}
+            onClick={onUnlock}
+            className="min-h-11 px-2 text-sm font-semibold text-[#2563EB] disabled:opacity-50"
+          >
             Đổi tên
           </button>
         ) : null}
@@ -1069,10 +1928,215 @@ function StudentPicker({
       {nameError ? (
         <p className="mt-1.5 flex items-center gap-1 text-sm font-semibold text-[#DC2626]">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-          <span>Chọn tên trước khi nộp bài.</span>
+          <span>Chọn tên trước khi tiếp tục.</span>
         </p>
       ) : null}
     </>
+  );
+}
+
+function EssayQuestionCard({
+  anchorId,
+  item,
+  images,
+  notice,
+  hasStudent,
+  remainingExamSlots,
+  onRequireStudent,
+  onPickFiles,
+  onRetry,
+  onRemove,
+  onPreview,
+}: {
+  anchorId: string;
+  item: PublicEssayItem;
+  images: EssayImageItem[];
+  notice: string;
+  hasStudent: boolean;
+  remainingExamSlots: number;
+  onRequireStudent: () => void;
+  onPickFiles: (files: FileList | null) => void;
+  onRetry: (localId: string) => void;
+  onRemove: (localId: string) => void;
+  onPreview: (url: string, label: string) => void;
+}) {
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadedCount = images.filter((img) => img.status === "uploaded").length;
+  const canAddMore = images.length < ESSAY_MAX_IMAGES_PER_QUESTION && remainingExamSlots > 0;
+
+  function openPicker(ref: { current: HTMLInputElement | null }) {
+    if (!hasStudent) {
+      onRequireStudent();
+      return;
+    }
+    ref.current?.click();
+  }
+
+  return (
+    <div
+      id={anchorId}
+      className={`min-w-0 rounded-xl border p-3.5 ${
+        uploadedCount > 0 ? "border-[#BFDBFE] bg-[#EFF6FF]/20" : "border-[#CBD5E1] bg-white"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className={`text-sm font-extrabold ${uploadedCount > 0 ? "text-[#1D4ED8]" : "text-[#0F172A]"}`}>
+            {item.title}
+          </p>
+          {item.maxScore > 0 ? (
+            <p className="text-xs font-medium text-[#64748B] tabular-nums">{formatScore(item.maxScore)} điểm</p>
+          ) : null}
+        </div>
+        <span className="shrink-0 rounded-full bg-[#F1F5F9] px-2.5 py-1 text-xs font-bold text-[#334155] tabular-nums">
+          {uploadedCount}/{ESSAY_MAX_IMAGES_PER_QUESTION} ảnh
+        </span>
+      </div>
+
+      {images.length > 0 ? (
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          {images.map((img, idx) => {
+            const label = `${item.title} · Ảnh ${idx + 1}`;
+            return (
+              <div key={img.id} className="min-w-0 space-y-1.5">
+                <div
+                  className={`relative aspect-square overflow-hidden rounded-xl border bg-[#F8FAFC] ${
+                    img.status === "error"
+                      ? "border-[#DC2626]"
+                      : img.status === "uploaded"
+                        ? "border-[#86EFAC]"
+                        : "border-[#CBD5E1]"
+                  }`}
+                >
+                  {img.previewUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => onPreview(img.previewUrl!, label)}
+                      aria-label={`Xem ${label}`}
+                      className="block h-full w-full"
+                    >
+                      <img src={img.previewUrl} alt={label} className="h-full w-full object-cover" />
+                    </button>
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-1 text-center text-[#475569]">
+                      <ImageIcon className="h-5 w-5 text-[#64748B]" />
+                      <span className="text-xs font-bold">Ảnh {idx + 1}</span>
+                      {img.size > 0 ? (
+                        <span className="text-[11px] font-medium text-[#64748B] tabular-nums">
+                          {formatBytes(img.size)}
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
+
+                  {img.status === "uploading" ? (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-white/80 text-center">
+                      <Loader2 className="h-5 w-5 animate-spin text-[#2563EB]" />
+                      <span className="text-[11px] font-bold text-[#1D4ED8]">Đang tải...</span>
+                    </div>
+                  ) : null}
+
+                  {img.status === "uploaded" ? (
+                    <span
+                      aria-label="Đã tải lên"
+                      className="absolute top-1.5 left-1.5 grid h-6 w-6 place-items-center rounded-full bg-[#15803D] text-white"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    </span>
+                  ) : null}
+
+                  {img.status === "error" ? (
+                    <span
+                      aria-label="Lỗi tải ảnh"
+                      className="absolute top-1.5 left-1.5 grid h-6 w-6 place-items-center rounded-full bg-[#DC2626] text-white"
+                    >
+                      <AlertCircle className="h-3.5 w-3.5" />
+                    </span>
+                  ) : null}
+                </div>
+
+                {img.status === "error" && img.errorMessage ? (
+                  <p className="text-[11px] leading-4 font-medium text-[#B91C1C]">{img.errorMessage}</p>
+                ) : null}
+
+                <div className="flex items-center gap-1">
+                  {img.status === "error" && img.canRetry ? (
+                    <button
+                      type="button"
+                      onClick={() => onRetry(img.id)}
+                      className="inline-flex min-h-9 flex-1 items-center justify-center gap-1 rounded-lg border border-[#2563EB] bg-[#EFF6FF] px-1.5 text-xs font-bold text-[#1D4ED8]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                      <span>Thử lại</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => onRemove(img.id)}
+                    disabled={img.status === "uploading"}
+                    aria-label={`Xóa ${label}`}
+                    className={`inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2 text-xs font-semibold text-[#64748B] disabled:opacity-40 ${
+                      img.status === "error" && img.canRetry ? "shrink-0" : "flex-1"
+                    }`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                    {img.status === "error" && img.canRetry ? null : <span>Xóa</span>}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {notice ? (
+        <p className="mt-2.5 text-xs font-semibold text-[#B45309]">{notice}</p>
+      ) : null}
+
+      {canAddMore || !hasStudent ? (
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(event) => {
+              onPickFiles(event.target.files);
+              event.target.value = "";
+            }}
+          />
+          <input
+            ref={galleryInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(event) => {
+              onPickFiles(event.target.files);
+              event.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => openPicker(cameraInputRef)}
+            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3 text-sm font-bold text-[#0F172A] active:bg-[#F1F5F9]"
+          >
+            <Camera className="h-4 w-4 shrink-0 text-[#2563EB]" />
+            <span>Chụp ảnh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openPicker(galleryInputRef)}
+            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3 text-sm font-bold text-[#0F172A] active:bg-[#F1F5F9]"
+          >
+            <ImageIcon className="h-4 w-4 shrink-0 text-[#2563EB]" />
+            <span>Chọn ảnh</span>
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1165,7 +2229,9 @@ function ShortAnswerCard({
   return (
     <fieldset
       id={anchorId}
-      className={`min-w-0 rounded-xl border p-3 ${isFilled ? "border-[#BFDBFE] bg-[#EFF6FF]/35" : "border-[#E2E8F0] bg-[#F8FAFC]/50"}`}
+      className={`min-w-0 rounded-xl border p-3 ${
+        isFilled ? "border-[#BFDBFE] bg-[#EFF6FF]/35" : "border-[#E2E8F0] bg-[#F8FAFC]/50"
+      }`}
     >
       <legend className={`px-0 text-sm font-extrabold tabular-nums ${isFilled ? "text-[#2563EB]" : "text-[#0F172A]"}`}>
         Câu {questionNumber}
@@ -1206,23 +2272,34 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function ConfirmSubmitModal({
-  missingCount,
+  missing,
   sending,
   onCancel,
   onConfirm,
 }: {
-  missingCount: number;
+  missing: MissingSummary;
   sending: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  let heading = "Còn phần chưa hoàn thành";
+  let description = "Em vẫn còn phần chưa làm xong. Em có chắc muốn nộp bài luôn không?";
+  if (missing.mcq > 0 && missing.essay > 0) {
+    heading = `Còn ${missing.mcq} câu trắc nghiệm và ${missing.essay} câu tự luận`;
+    description = "Các câu trắc nghiệm chưa chọn sẽ không có điểm, còn câu tự luận chưa có ảnh sẽ để trống.";
+  } else if (missing.mcq > 0) {
+    heading = `Còn ${missing.mcq} câu chưa hoàn thành`;
+    description = "Em vẫn còn câu chưa điền đáp án. Em có chắc muốn nộp bài luôn không?";
+  } else if (missing.essay > 0) {
+    heading = `Còn ${missing.essay} câu tự luận chưa có ảnh`;
+    description = "Nếu em làm trên giấy riêng hoặc muốn nộp luôn thì bấm Vẫn nộp bài.";
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#0F172A]/45 p-0 sm:items-center sm:p-4">
       <div className="w-full max-w-sm rounded-t-2xl border border-[#E2E8F0] bg-white p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:rounded-2xl sm:pb-5">
-        <h3 className="font-heading text-base font-extrabold text-[#0F172A]">Còn {missingCount} câu chưa hoàn thành</h3>
-        <p className="mt-1.5 text-base leading-6 text-[#475569]">
-          Em vẫn còn câu chưa điền đáp án. Em có chắc muốn nộp bài luôn không?
-        </p>
+        <h3 className="font-heading text-base font-extrabold text-[#0F172A]">{heading}</h3>
+        <p className="mt-1.5 text-base leading-6 text-[#475569]">{description}</p>
         <div className="mt-4 grid grid-cols-2 gap-2">
           <button
             type="button"
