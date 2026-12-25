@@ -12,6 +12,7 @@ import {
 import { normalizeStatus, type AttendanceBase, type BillingMode, type TodayStatus } from "@/lib/billing";
 import { detectHonorific, type Honorific } from "@/lib/honorific";
 import type { Choice } from "@/lib/grading";
+import { stableUuid } from "@/lib/stable-id";
 import { getSupabase } from "@/lib/supabaseClient";
 
 export type StoredStudent = DemoStudent & { classId: string; note?: string };
@@ -76,7 +77,16 @@ const EVENT = "nextclass-class";
 const SYNC_DEBOUNCE_MS = 450;
 
 export function examSlug(exam: { id: string; slug?: string }) {
-  const raw = (exam.slug || exam.id).toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (exam.slug) {
+    const cleaned = exam.slug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "")
+      .replace(/-{2,}/g, "-")
+      .replace(/^-+|-+$/g, "");
+    if (cleaned) return cleaned.slice(0, 80);
+  }
+  const raw = exam.id.toLowerCase().replace(/[^a-z0-9]/g, "");
   return raw.slice(0, 24) || "bai";
 }
 
@@ -250,8 +260,24 @@ type SyncEventDetail = {
   state: RoomState;
 };
 
+type SaveOptions = {
+  immediate?: boolean;
+  beforeSync?: () => void;
+};
+
 export function attendanceKey(classId: string, studentId: string, date: string) {
   return `${classId}:${studentId}:${date}`;
+}
+
+export function parseAttendanceKey(key: string): { classId: string; studentId: string; date: string } | null {
+  const last = key.lastIndexOf(":");
+  if (last <= 0) return null;
+  const date = key.slice(last + 1);
+  if (!ISO_DATE_RE.test(date)) return null;
+  const rest = key.slice(0, last);
+  const mid = rest.indexOf(":");
+  if (mid <= 0 || mid >= rest.length - 1) return null;
+  return { classId: rest.slice(0, mid), studentId: rest.slice(mid + 1), date };
 }
 
 export function sessionMarks(
@@ -628,7 +654,7 @@ export function applyAccountPatch(patch: {
   });
 }
 
-function saveRoom(next: RoomState, sourceId?: string): boolean {
+function saveRoom(next: RoomState, sourceId?: string, options?: SaveOptions): boolean {
   if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(KEY, JSON.stringify(next));
@@ -636,8 +662,9 @@ function saveRoom(next: RoomState, sourceId?: string): boolean {
     console.warn("[classStore] Không lưu được dữ liệu vào localStorage:", err);
     return false;
   }
+  options?.beforeSync?.();
   window.dispatchEvent(new CustomEvent<SyncEventDetail>(EVENT, { detail: { sourceId, state: next } }));
-  scheduleSupabaseSync(next);
+  scheduleSupabaseSync(next, options?.immediate);
   return true;
 }
 
@@ -683,11 +710,11 @@ export function useClassRoom() {
     };
   }, []);
 
-  function update(recipe: (current: RoomState) => RoomState): boolean {
+  function update(recipe: (current: RoomState) => RoomState, options?: SaveOptions): boolean {
     const previous = stateRef.current;
     const next = recipe(previous);
     if (next === previous) return true;
-    const saved = saveRoom(next, instanceIdRef.current || undefined);
+    const saved = saveRoom(next, instanceIdRef.current || undefined, options);
     if (!saved) return false;
     stateRef.current = next;
     setState(next);
@@ -816,10 +843,65 @@ export function useClassRoom() {
     setStatus(classId: string, studentId: string, date: string, status: TodayStatus) {
       if (!ISO_DATE_RE.test(date)) return;
       const key = attendanceKey(classId, studentId, date);
-      update((current) => ({
-        ...current,
-        attendance: { ...current.attendance, [key]: status },
-      }));
+      update(
+        (current) => ({
+          ...current,
+          attendance: { ...current.attendance, [key]: status },
+        }),
+        {
+          beforeSync: () => {
+            pendingAttendanceDeletes.delete(key);
+          },
+        },
+      );
+    },
+    clearStatus(classId: string, studentId: string, date: string): boolean {
+      if (!ISO_DATE_RE.test(date)) return false;
+      const key = attendanceKey(classId, studentId, date);
+      return update(
+        (current) => {
+          if (!(key in current.attendance)) return current;
+          const attendance = { ...current.attendance };
+          delete attendance[key];
+          return { ...current, attendance };
+        },
+        {
+          beforeSync: () => {
+            pendingAttendanceDeletes.add(key);
+          },
+        },
+      );
+    },
+    clearSession(classId: string, date: string): { ok: boolean; removed: number } {
+      if (!ISO_DATE_RE.test(date)) return { ok: false, removed: 0 };
+      let removed = 0;
+      const ok = update(
+        (current) => {
+          const attendance = { ...current.attendance };
+          for (const key of Object.keys(attendance)) {
+            const parsed = parseAttendanceKey(key);
+            if (parsed && parsed.classId === classId && parsed.date === date) {
+              delete attendance[key];
+              removed += 1;
+            }
+          }
+          if (removed === 0) return current;
+          return { ...current, attendance };
+        },
+        {
+          immediate: true,
+          beforeSync: () => {
+            pendingSessionDeletes.set(`${classId}\n${date}`, { classId, date });
+            for (const key of Array.from(pendingAttendanceDeletes)) {
+              const parsed = parseAttendanceKey(key);
+              if (parsed && parsed.classId === classId && parsed.date === date) {
+                pendingAttendanceDeletes.delete(key);
+              }
+            }
+          },
+        },
+      );
+      return { ok, removed: ok ? removed : 0 };
     },
     setExamAccess(
       examId: string,
@@ -832,11 +914,20 @@ export function useClassRoom() {
     },
     markAll(classId: string, date: string, studentIds: string[], status: TodayStatus) {
       if (!ISO_DATE_RE.test(date) || studentIds.length === 0) return;
-      update((current) => {
-        const attendance = { ...current.attendance };
-        for (const studentId of studentIds) attendance[attendanceKey(classId, studentId, date)] = status;
-        return { ...current, attendance };
-      });
+      update(
+        (current) => {
+          const attendance = { ...current.attendance };
+          for (const studentId of studentIds) attendance[attendanceKey(classId, studentId, date)] = status;
+          return { ...current, attendance };
+        },
+        {
+          beforeSync: () => {
+            for (const studentId of studentIds) {
+              pendingAttendanceDeletes.delete(attendanceKey(classId, studentId, date));
+            }
+          },
+        },
+      );
     },
     setScore(classId: string, studentId: string, score: number) {
       if (!Number.isFinite(score)) return;
@@ -1104,12 +1195,19 @@ let syncInFlight = false;
 let queuedState: RoomState | null = null;
 let lastSyncedTenantId: string | null = null;
 let lastSyncedQr: string | null | undefined = undefined;
+const pendingAttendanceDeletes = new Set<string>();
+const pendingSessionDeletes = new Map<string, { classId: string; date: string }>();
 
-function scheduleSupabaseSync(state: RoomState) {
+function scheduleSupabaseSync(state: RoomState, immediate = false) {
   if (typeof window === "undefined") return;
   queuedState = state;
   if (syncTimer !== null) {
     window.clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  if (immediate) {
+    void flushSupabaseSync();
+    return;
   }
   syncTimer = window.setTimeout(() => {
     syncTimer = null;
@@ -1182,21 +1280,6 @@ async function pushWorkspace(
   await syncWorkspaceTables(supabase, state, userId);
 }
 
-// Giữ nguyên thuật toán tạo UUID cũ để không làm tách rời ID các dòng đã đồng bộ trước đó.
-function stableUuid(value: string) {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x811c9dc5;
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    h1 ^= code;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 = Math.imul(h2 ^ code, 0x01000193);
-  }
-  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, "0");
-  const raw = `${hex(h1)}${hex(h2)}${hex(h1 ^ h2)}${hex(h2 ^ 0x9e3779b9)}`.slice(0, 32);
-  return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-4${raw.slice(13, 16)}-a${raw.slice(17, 20)}-${raw.slice(20, 32)}`;
-}
-
 async function tryUpsert(
   supabase: NonNullable<ReturnType<typeof getSupabase>>,
   table: string,
@@ -1261,17 +1344,52 @@ async function syncWorkspaceTables(
   );
 
   if (studentsOk) {
+    const sessionsToDelete = Array.from(pendingSessionDeletes.entries());
+    pendingSessionDeletes.clear();
+    for (const [mapKey, entry] of sessionsToDelete) {
+      const { error } = await supabase
+        .from("attendance")
+        .delete()
+        .eq("owner_id", userId)
+        .eq("class_id", classId(entry.classId))
+        .eq("session_date", entry.date);
+      if (error) {
+        console.warn("[classStore] Xóa buổi điểm danh thất bại:", error.message);
+        if (classIds.has(entry.classId)) {
+          pendingSessionDeletes.set(mapKey, entry);
+        }
+      }
+    }
+
+    const keysToDelete = Array.from(pendingAttendanceDeletes);
+    pendingAttendanceDeletes.clear();
+    for (const key of keysToDelete) {
+      if (key in state.attendance) continue;
+      const parsed = parseAttendanceKey(key);
+      if (!parsed) continue;
+      const { error } = await supabase
+        .from("attendance")
+        .delete()
+        .eq("owner_id", userId)
+        .eq("class_id", classId(parsed.classId))
+        .eq("student_id", studentId(parsed.classId, parsed.studentId))
+        .eq("session_date", parsed.date);
+      if (error) {
+        console.warn("[classStore] Xóa bản ghi điểm danh thất bại:", error.message);
+        if (!(key in state.attendance) && classIds.has(parsed.classId)) {
+          pendingAttendanceDeletes.add(key);
+        }
+      }
+    }
+
     const attendance = Object.entries(state.attendance).flatMap(([key, status]) => {
       const next = normalizeStatus(status);
       if (!next) return [];
-      const [localClassId, localStudentId, sessionDate] = key.split(":");
+      const parsed = parseAttendanceKey(key);
       if (
-        !localClassId ||
-        !localStudentId ||
-        !sessionDate ||
-        !ISO_DATE_RE.test(sessionDate) ||
-        !classIds.has(localClassId) ||
-        !studentKeys.has(`${localClassId}:${localStudentId}`)
+        !parsed ||
+        !classIds.has(parsed.classId) ||
+        !studentKeys.has(`${parsed.classId}:${parsed.studentId}`)
       ) {
         return [];
       }
@@ -1280,9 +1398,9 @@ async function syncWorkspaceTables(
         {
           id: stableUuid(`${userId}:attendance:${key}`),
           owner_id: userId,
-          class_id: classId(localClassId),
-          student_id: studentId(localClassId, localStudentId),
-          session_date: sessionDate,
+          class_id: classId(parsed.classId),
+          student_id: studentId(parsed.classId, parsed.studentId),
+          session_date: parsed.date,
           status: next,
         },
       ];

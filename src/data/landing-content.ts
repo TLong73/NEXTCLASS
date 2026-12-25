@@ -83,7 +83,7 @@ export const JOURNEY_STEPS = [
 
 export const PLUS_FEATURES = [
   "Không giới hạn số lớp và học sinh",
-  "Quản lý lớp học thông minh",
+  "Quản lý lớp học trên điện thoại",
   "Tạo phiếu học phí kèm mã QR",
   "Quản lý học phí và lịch sử thu phí",
   "Hỗ trợ kỹ thuật 24/7"

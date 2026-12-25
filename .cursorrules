@@ -6,6 +6,7 @@
 - **Khách hàng:** Giáo viên dạy thêm tự do, nhất là Toán, Lý, Hóa, lớp khoảng 30–80 học sinh. Cả tổ chuyên môn và cơ sở bồi dưỡng nhỏ.
 - **Câu nói chính:** "Ít thao tác thủ công hơn. Nhiều thời gian cho chuyên môn hơn."
 - **Cách viết tiếng Việt:** Nói như giáo viên nhắn phụ huynh hoặc đồng nghiệp. Câu ngắn, đủ ý. Không khẩu hiệu sáo, không chú thích dài.
+- Các từ "thông minh", "tối ưu hóa", "1 chạm", "một chạm", "tự động hóa", "tập trung cho bài giảng" không được dùng trong nội dung hiển thị.
 
 ## 2. Cấu trúc dự án
 - Next.js App Router, TypeScript, Tailwind CSS, Shadcn/UI.
@@ -53,7 +54,7 @@ Không trừ tiền tự động mỗi tháng. Hợp đồng 12 tháng, chuyển
 1. Dùng thử 30 ngày trên lớp thật, tại `tengv.nextclass.vn`. Chưa mua tên miền `.vn`.
 2. Thấy ổn mới ký hợp đồng 1 năm. Nhận tiền rồi mới mua tên miền `.vn` trỏ vào tài khoản cũ, giữ nguyên dữ liệu.
 
-- **NextClass Plus:** **3.500.000đ / năm đầu**. Gia hạn từ năm thứ 2: **1.500.000đ/năm**. Tên miền phụ `tengv.nextclass.vn`. Tối đa 2 lớp (80 học sinh). Điểm danh 1 chạm, quản lý ca học, copy thiệp học phí VietQR.
-- **NextClass Pro:** **5.500.000đ / năm đầu**. Gia hạn từ năm thứ 2: **2.200.000đ/năm**. Tặng tên miền riêng `.vn` năm đầu (ví dụ `toanthayhung.vn`). Không giới hạn lớp, tối đa 250 học sinh. Gồm cả Plus, cộng chấm phiếu 3 phần và copy phiếu báo điểm.
+- **NextClass Plus:** **3.500.000đ / năm đầu**. Gia hạn từ năm thứ 2: **1.500.000đ/năm**. Tên miền phụ `tengv.nextclass.vn`. Không giới hạn số lớp và học sinh. Điểm danh nhanh trên điện thoại, quản lý ca học, copy thiệp học phí VietQR.
+- **NextClass Pro:** **5.500.000đ / năm đầu**. Gia hạn từ năm thứ 2: **2.200.000đ/năm**. Tặng tên miền riêng `.vn` năm đầu (ví dụ `toanthayhung.vn`). Không giới hạn số lớp và học sinh. Gồm cả Plus, cộng chấm phiếu 3 phần và copy phiếu báo điểm.
 
 `supabase/schema.sql`: bảng `tenants` giữ `plan_tier`, `trial_ends_at` (30 ngày), `subscription_ends_at` (12 tháng). Form đăng ký: `src/components/TrialRegisterModal.tsx`.

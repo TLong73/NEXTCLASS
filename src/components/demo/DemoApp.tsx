@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { readGoogleAccount } from "@/lib/account";
+import { currentTuitionMonth } from "@/lib/billing";
 import { MenuSelect } from "@/components/ui/MenuSelect";
 import { canUseGrade, useClassRoom, type DemoTab } from "@/lib/classStore";
 import { detectHonorific } from "@/lib/honorific";
@@ -52,8 +53,11 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
   const [tab, setTab] = useState<DemoTab>(initialTab ?? "classroom");
   const [activeClassId, setActiveClassId] = useState<string | null>(null);
   const [gradeView, setGradeView] = useState<"archive" | "grading">("archive");
+  const [tuitionPeriod, setTuitionPeriod] = useState<string>(currentTuitionMonth);
+  const [tuitionFilter, setTuitionFilter] = useState<"all" | "open" | "paid">("all");
   const [helpOpen, setHelpOpen] = useState(false);
   const [guideKey, setGuideKey] = useState(0);
+  const [guideReplay, setGuideReplay] = useState(false);
   const [focusDate, setFocusDate] = useState("");
   const [creating, setCreating] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
@@ -163,6 +167,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
     if (activeClassId && !room.state.classes.some((item) => item.id === activeClassId)) {
       setActiveClassId(null);
       setFocusDate("");
+      setTuitionFilter("all");
       setGradeView("archive");
     }
   }, [room.state.classes, activeClassId]);
@@ -172,6 +177,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
   function handleSelectClass(nextClassId: string, dateIso?: string) {
     setFocusDate(dateIso || "");
     setActiveClassId(nextClassId);
+    setTuitionFilter("all");
     setTab("classroom");
     setGradeView("archive");
   }
@@ -184,6 +190,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
     }
     setFocusDate("");
     setActiveClassId(target.id);
+    setTuitionFilter("all");
     setTab(nextTab);
     setGradeView("archive");
   }
@@ -195,6 +202,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
     }
     setActiveClassId(null);
     setFocusDate("");
+    setTuitionFilter("all");
     setGradeView("archive");
   }
 
@@ -209,6 +217,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
         onHome={() => {
           setActiveClassId(null);
           setFocusDate("");
+          setTuitionFilter("all");
           setGradeView("archive");
         }}
         onHelp={() => setHelpOpen(true)}
@@ -216,7 +225,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
       />
 
       {!selected ? (
-        <main className="mx-auto w-full max-w-7xl space-y-5 px-4 py-5 pb-16 md:px-8 md:py-6">
+        <main className="mx-auto w-full max-w-7xl space-y-5 px-4 py-5 pb-[max(4rem,env(safe-area-inset-bottom))] md:px-8 md:py-6 md:pb-16">
           <ClassroomBoard
             classes={room.state.classes}
             students={room.state.students}
@@ -224,11 +233,11 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
             onSaveClass={room.saveClass}
             onDeleteClass={room.deleteClass}
             onAddStudents={room.addStudents}
-            onSelectClass={handleSelectClass}
             onSaveStudent={room.saveStudent}
             onDeleteStudent={room.deleteStudent}
             onStatus={room.setStatus}
             onMarkAll={(id, date, studentIds) => room.markAll(id, date, studentIds, "present")}
+            onSelectClass={handleSelectClass}
           />
           {room.state.classes.length > 0 ? (
             <TuitionMonthSummary
@@ -237,8 +246,12 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
               attendance={room.state.attendance}
               payments={room.state.payments}
               paymentSetup={room.state.paymentSetup}
-              onOpenClass={(classId) => {
+              period={tuitionPeriod}
+              onPeriodChange={setTuitionPeriod}
+              onOpenClass={(classId, initialFilter, period) => {
                 setFocusDate("");
+                if (period) setTuitionPeriod(period);
+                setTuitionFilter(initialFilter ?? "all");
                 setActiveClassId(classId);
                 setTab("tuition");
                 setGradeView("archive");
@@ -250,7 +263,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
         <div>
           <div className="sticky top-0 z-20 border-b border-[#CBD5E1] bg-white">
             <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-5 px-4 md:px-8">
-              <div className="flex min-w-0 items-center gap-2 py-2.5">
+              <div className="flex w-full min-w-0 items-center gap-2 py-2.5 md:w-auto">
                 <button
                   type="button"
                   onClick={handleBack}
@@ -260,16 +273,17 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
                 >
                   <ArrowLeft className="h-4 w-4" />
                 </button>
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1 sm:flex-none">
                   <MenuSelect
                     ariaLabel="Lớp học"
                     searchable
                     searchPlaceholder="Tìm tên lớp"
-                    className="w-64 max-w-[70vw]"
+                    className="w-full sm:w-64"
                     value={selected.id}
                     onChange={(nextClassId) => {
                       if (nextClassId !== activeClassId) {
                         setFocusDate("");
+                        setTuitionFilter("all");
                       }
                       setActiveClassId(nextClassId);
                       setGradeView("archive");
@@ -277,7 +291,6 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
                     options={room.state.classes.map((item) => ({
                       value: item.id,
                       label: item.name,
-                      hint: `${item.subject || subject} · ${room.studentsFor(item.id).length} học sinh`,
                       search: `${item.name} ${item.subject}`,
                     }))}
                   />
@@ -298,9 +311,10 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
                       type="button"
                       onClick={() => {
                         setTab(item.id);
+                        if (item.id === "tuition") setTuitionFilter("all");
                         setGradeView("archive");
                       }}
-                      className={`inline-flex shrink-0 cursor-pointer items-center border-b-2 px-3.5 py-3.5 text-sm font-semibold transition ${
+                      className={`inline-flex min-h-11 flex-1 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap border-b-2 px-2.5 py-3 text-sm font-semibold transition md:flex-none md:px-3.5 md:py-3.5 ${
                         active
                           ? "border-[#2563EB] text-[#2563EB]"
                           : "border-transparent text-[#64748B] hover:text-[#0F172A]"
@@ -314,7 +328,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
             </div>
           </div>
 
-          <main className="mx-auto w-full max-w-7xl px-4 py-5 pb-16 md:px-8 md:py-6">
+          <main className="mx-auto w-full max-w-7xl px-4 py-5 pb-[max(4rem,env(safe-area-inset-bottom))] md:px-8 md:py-6 md:pb-16">
             {tab === "classroom" ? (
               <ClassroomBoard
                 embedded
@@ -322,11 +336,14 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
                 classes={[selected]}
                 students={room.state.students}
                 attendance={room.state.attendance}
+                payments={room.state.payments}
                 onSaveClass={room.saveClass}
                 onAddStudents={room.addStudents}
                 onSaveStudent={room.saveStudent}
                 onDeleteStudent={room.deleteStudent}
                 onStatus={room.setStatus}
+                onClearStatus={room.clearStatus}
+                onClearSession={room.clearSession}
                 onMarkAll={(id, date, studentIds) => room.markAll(id, date, studentIds, "present")}
               />
             ) : null}
@@ -375,8 +392,14 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
                   students={students}
                   payments={room.state.payments}
                   paymentSetup={room.state.paymentSetup}
+                  period={tuitionPeriod}
+                  onPeriodChange={setTuitionPeriod}
+                  initialFilter={tuitionFilter}
                   onPaymentSetup={room.setPaymentSetup}
                   onTogglePaid={(input) => room.togglePaid({ ...input, classId: selected.id })}
+                  onMarkSent={(input) =>
+                    room.markSent(selected.id, input.studentId, input.billingPeriod, input.sessionsCount, input.amount)
+                  }
                 />
               )
             ) : null}
@@ -393,6 +416,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
             room.saveClass(next);
             setCreating(false);
             setFocusDate("");
+            setTuitionFilter("all");
             setActiveClassId(next.id);
             setTab("classroom");
             setGradeView("archive");
@@ -403,7 +427,10 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
       {helpOpen ? (
         <HelpDialog
           onClose={() => setHelpOpen(false)}
-          onRestartGuide={() => setGuideKey((value) => value + 1)}
+          onRestartGuide={() => {
+            setGuideReplay(true);
+            setGuideKey((value) => value + 1);
+          }}
         />
       ) : null}
 
@@ -415,6 +442,8 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
         examCount={room.state.exams.length}
         hasBank={Boolean(room.state.paymentSetup.bankAccount || room.state.paymentSetup.customQrUrl)}
         paused={creating || helpOpen}
+        replay={guideReplay}
+        onFinish={() => setGuideReplay(false)}
         onCreateClass={() => setCreating(true)}
         onSample={() => room.loadSample()}
         onOpenClass={() => openTargetClass("classroom")}

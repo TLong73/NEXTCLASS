@@ -20,9 +20,6 @@ type PartScore = {
 };
 
 type Body = {
-  // studentName và className vẫn được nhận để không làm hỏng giao diện cũ, nhưng KHÔNG gửi sang AI.
-  studentName?: string;
-  className?: string;
   examTitle?: string;
   totalScore?: number;
   maxScore?: number;

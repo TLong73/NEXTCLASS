@@ -6,6 +6,7 @@ const SENT_KEY = "nextclass-sent-cards";
 
 export function useSentMarks() {
   const [sent, setSent] = useState<Record<string, true>>({});
+  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
     try {
@@ -14,14 +15,22 @@ export function useSentMarks() {
     } catch {
       setSent({});
     }
+    setHydrated(true);
   }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      sessionStorage.setItem(SENT_KEY, JSON.stringify(sent));
+    } catch {
+      // Chế độ riêng tư hoặc bộ nhớ bị chặn: vẫn giữ dấu đã gửi trong phiên.
+    }
+  }, [hydrated, sent]);
 
   function mark(id: string) {
     setSent((current) => {
       if (current[id]) return current;
-      const next = { ...current, [id]: true as const };
-      sessionStorage.setItem(SENT_KEY, JSON.stringify(next));
-      return next;
+      return { ...current, [id]: true as const };
     });
   }
 
@@ -64,7 +73,7 @@ export function StudentPickList({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           placeholder="Tên hoặc SĐT"
-          className="mt-1 h-10 w-full rounded-lg border border-[#E2E8F0] px-3 text-sm"
+          className="mt-1 h-10 w-full rounded-lg border border-[#E2E8F0] px-3 text-base md:text-sm"
         />
       </label>
       <ul className="min-h-0 flex-1 overflow-y-auto">
@@ -91,7 +100,7 @@ export function StudentPickList({
                     <button
                       type="button"
                       onClick={() => onHistory(row.id)}
-                      className="shrink-0 cursor-pointer rounded-md border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#475569] hover:border-[#2563EB] hover:text-[#2563EB]"
+                      className="inline-flex min-h-9 shrink-0 cursor-pointer items-center rounded-md border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold text-[#475569] hover:border-[#2563EB] hover:text-[#2563EB] md:min-h-0 md:px-1.5 md:py-0.5 md:text-[10px]"
                     >
                       Lịch sử
                     </button>

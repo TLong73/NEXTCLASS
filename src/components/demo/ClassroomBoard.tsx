@@ -6,20 +6,33 @@ import {
   AlertCircle,
   Calendar,
   Check,
+  CheckCheck,
   ChevronLeft,
   ChevronRight,
   ClipboardPaste,
   Clock,
+  Lock,
   MoreVertical,
   Pencil,
   Plus,
   Search,
   Trash2,
+  Unlock,
   UserPlus,
   X,
 } from "lucide-react";
-import { countMarks, localISODate, readStatus, sessionMarks, type ClassRoom, type ClassSession, type StoredStudent } from "@/lib/classStore";
-import type { BillingMode, TodayStatus } from "@/lib/billing";
+import {
+  countMarks,
+  localISODate,
+  parseAttendanceKey,
+  readStatus,
+  sessionMarks,
+  type ClassRoom,
+  type ClassSession,
+  type PaymentRecord,
+  type StoredStudent,
+} from "@/lib/classStore";
+import { tuitionPeriodMatches, type BillingMode, type TodayStatus } from "@/lib/billing";
 
 const WEEKDAYS = [
   { id: 1, label: "Thứ 2", short: "T2" },
@@ -47,6 +60,7 @@ const GRID_HOURS = [
 const GRID_MINUTES = ["00", "05", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55"];
 
 const DAY_NAMES = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
+const SHORT_DAY_NAMES = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 
 const CLASS_ACCENTS = ["#2563EB", "#0891B2", "#4F46E5", "#059669", "#7C3AED", "#EA580C"] as const;
 
@@ -121,16 +135,100 @@ export function formatViDate(iso: string) {
   return `${DAY_NAMES[date.getDay()]}, ${day}/${month}/${date.getFullYear()}`;
 }
 
-function shiftSession(iso: string, weekdays: number[], step: number) {
+function weekdayOf(iso: string) {
+  const day = parseIso(iso).getDay();
+  return day === 0 ? 7 : day;
+}
+
+function normalizeWeekdays(weekdays: number[]) {
+  return [...new Set(weekdays.filter((day) => day >= 1 && day <= 7))].sort((a, b) => a - b);
+}
+
+function phoneTelHref(phone: string) {
+  return phone.replace(/[^\d+]/g, "");
+}
+
+function formatWeekdayList(weekdays: number[]) {
+  return normalizeWeekdays(weekdays)
+    .map((id) => WEEKDAYS.find((day) => day.id === id)?.short ?? "")
+    .filter(Boolean)
+    .join(", ");
+}
+
+function formatShortDayDate(iso: string) {
   const date = parseIso(iso);
-  if (!weekdays.length) {
+  return `${SHORT_DAY_NAMES[date.getDay()]} · ${formatShortDate(iso)}`;
+}
+
+function formatMonthYear(iso: string) {
+  const [year, month] = iso.split("-");
+  return `${month}/${year}`;
+}
+
+function countPaidInMonth(payments: PaymentRecord[], classId: string, iso: string) {
+  return payments.filter(
+    (item) => item.classId === classId && item.status === "paid" && tuitionPeriodMatches(iso, item.billingPeriod),
+  ).length;
+}
+
+function resolveDefaultDate(todayIso: string, weekdays: number[]) {
+  const valid = normalizeWeekdays(weekdays);
+  if (!valid.length) return todayIso;
+  if (valid.includes(weekdayOf(todayIso))) return todayIso;
+  return shiftSession(todayIso, valid, -1);
+}
+
+function buildSessionStrip(
+  anchorIso: string,
+  weekdays: number[],
+  markedDates: Set<string>,
+  selectedIso: string,
+) {
+  const valid = normalizeWeekdays(weekdays);
+  const items = new Set<string>();
+
+  if (valid.length > 0) {
+    const prev1 = shiftSession(anchorIso, valid, -1);
+    const prev2 = shiftSession(prev1, valid, -1);
+    const next1 = shiftSession(anchorIso, valid, 1);
+    const next2 = shiftSession(next1, valid, 1);
+    items.add(prev2);
+    items.add(prev1);
+    if (valid.includes(weekdayOf(anchorIso))) items.add(anchorIso);
+    items.add(next1);
+    items.add(next2);
+  } else {
+    const recentMarked = [...markedDates].sort((a, b) => b.localeCompare(a)).slice(0, 4);
+    for (const iso of recentMarked) items.add(iso);
+  }
+
+  items.add(selectedIso);
+
+  const sortedBase = [...items].sort();
+  if (valid.length > 0 && sortedBase.length > 0) {
+    const minIso = sortedBase[0];
+    const maxIso = sortedBase[sortedBase.length - 1];
+    for (const iso of markedDates) {
+      if (!valid.includes(weekdayOf(iso)) && iso >= minIso && iso <= maxIso) {
+        items.add(iso);
+      }
+    }
+  }
+
+  return [...items].sort();
+}
+
+function shiftSession(iso: string, weekdays: number[], step: number) {
+  const valid = normalizeWeekdays(weekdays);
+  const date = parseIso(iso);
+  if (!valid.length) {
     date.setDate(date.getDate() + step);
     return toIso(date);
   }
   for (let hop = 0; hop < 21; hop += 1) {
     date.setDate(date.getDate() + (step > 0 ? 1 : -1));
     const weekday = date.getDay() === 0 ? 7 : date.getDay();
-    if (weekdays.includes(weekday)) return toIso(date);
+    if (valid.includes(weekday)) return toIso(date);
   }
   return iso;
 }
@@ -152,12 +250,16 @@ export function ClassroomBoard({
   classes,
   students,
   attendance,
+  payments = [],
   onSaveClass,
   onDeleteClass,
   onAddStudents,
   onSaveStudent,
   onDeleteStudent,
   onStatus,
+  onClearStatus,
+  onClearSession,
+  onMarkAll,
   embedded = false,
   focusDate,
   onSelectClass,
@@ -165,12 +267,15 @@ export function ClassroomBoard({
   classes: ClassRoom[];
   students: StoredStudent[];
   attendance: Record<string, TodayStatus>;
+  payments?: PaymentRecord[];
   onSaveClass: (room: ClassRoom) => void;
   onDeleteClass?: (classId: string) => void;
   onAddStudents: (classId: string, rows: { name: string; phone: string; note?: string }[]) => void;
   onSaveStudent: (student: StoredStudent) => void;
   onDeleteStudent: (classId: string, studentId: string) => void;
   onStatus: (classId: string, studentId: string, date: string, status: TodayStatus) => void;
+  onClearStatus?: (classId: string, studentId: string, date: string) => void;
+  onClearSession?: (classId: string, date: string) => { ok: boolean; removed: number } | void;
   onMarkAll?: (classId: string, date: string, studentIds: string[]) => void;
   embedded?: boolean;
   focusDate?: string;
@@ -202,11 +307,15 @@ export function ClassroomBoard({
         room={embeddedRoom}
         students={students.filter((item) => item.classId === embeddedRoom.id)}
         attendance={attendance}
+        payments={payments}
         focusDate={focusDate}
         onAddStudents={onAddStudents}
         onSaveStudent={onSaveStudent}
         onDeleteStudent={onDeleteStudent}
         onStatus={onStatus}
+        onClearStatus={onClearStatus}
+        onClearSession={onClearSession}
+        onMarkAll={onMarkAll}
       />
     );
   }
@@ -361,6 +470,7 @@ function sessionRollSummary(
   attendance: Record<string, TodayStatus>,
 ) {
   let present = 0;
+  let absent = 0;
   let marked = 0;
   for (const student of roster) {
     const status = readStatus(attendance, roomId, student.id, dateIso);
@@ -368,11 +478,13 @@ function sessionRollSummary(
       present += 1;
       marked += 1;
     } else if (status === "absent") {
+      absent += 1;
       marked += 1;
     }
   }
-  return { total: roster.length, present, marked };
+  return { total: roster.length, present, absent, marked };
 }
+
 
 function periodFor(session: Pick<ClassSession, "start" | "end">): PeriodId {
   const startMins = clock(session.start);
@@ -466,7 +578,7 @@ function WeekBoard({
               const roll = sessionRollSummary(room.id, activeMobileDay.iso, roster, attendance);
               return (
                 <div
-                  key={`${room.id}-${session.weekday}`}
+                  key={`${room.id}-${session.weekday}-${session.start}`}
                   role="button"
                   tabIndex={0}
                   onClick={() => onSelect?.(room.id, activeMobileDay.iso)}
@@ -490,11 +602,6 @@ function WeekBoard({
                         {session.start}–{session.end}
                       </span>
                     </p>
-                    {roll.total > 0 ? (
-                      <p className="mt-1 text-xs font-medium text-[#64748B] tabular-nums">Sĩ số: {roll.total}</p>
-                    ) : (
-                      <p className="mt-1 text-xs font-semibold text-[#2563EB]">+ Thêm học sinh</p>
-                    )}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
@@ -638,15 +745,6 @@ function WeekBoard({
                               <span className="mt-1 inline-block rounded-md bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-[#475569] tabular-nums">
                                 {session.start}–{session.end}
                               </span>
-                              {roll.total > 0 ? (
-                                <p className="mt-1 truncate text-[11px] font-medium leading-4 text-[#64748B] tabular-nums">
-                                  Sĩ số: {roll.total}
-                                </p>
-                              ) : (
-                                <p className="mt-1 truncate text-[11px] font-semibold leading-4 text-[#2563EB]">
-                                  + Thêm học sinh
-                                </p>
-                              )}
                             </div>
 
                             {roll.total > 0 ? (
@@ -687,49 +785,142 @@ function ClassHome({
   room,
   students,
   attendance,
+  payments,
   focusDate,
   onAddStudents,
   onSaveStudent,
   onDeleteStudent,
   onStatus,
+  onClearStatus,
+  onClearSession,
+  onMarkAll,
 }: {
   room: ClassRoom;
   students: StoredStudent[];
   attendance: Record<string, TodayStatus>;
+  payments: PaymentRecord[];
   focusDate?: string;
   onAddStudents: (classId: string, rows: { name: string; phone: string; note?: string }[]) => void;
   onSaveStudent: (student: StoredStudent) => void;
   onDeleteStudent: (classId: string, studentId: string) => void;
   onStatus: (classId: string, studentId: string, date: string, status: TodayStatus) => void;
+  onClearStatus?: (classId: string, studentId: string, date: string) => void;
+  onClearSession?: (classId: string, date: string) => { ok: boolean; removed: number } | void;
+  onMarkAll?: (classId: string, date: string, studentIds: string[]) => void;
 }) {
-  const weekdays = room.sessions.map((session) => session.weekday);
+  const scheduleKey = normalizeWeekdays(room.sessions.map((session) => session.weekday)).join(",");
+  const weekdays = useMemo(
+    () => (scheduleKey ? scheduleKey.split(",").map(Number) : []),
+    [scheduleKey],
+  );
+  const scheduleLabel = formatWeekdayList(weekdays);
   const todayIso = localISODate();
-  const [date, setDate] = useState(() => focusDate || todayIso);
+  const isTodayScheduled = weekdays.length === 0 || weekdays.includes(weekdayOf(todayIso));
+  const defaultDate = useMemo(() => resolveDefaultDate(todayIso, weekdays), [todayIso, weekdays]);
+
+  const [date, setDate] = useState(() => focusDate || defaultDate);
+  const [unlockedDates, setUnlockedDates] = useState<string[]>([]);
+  const [clearModalOpen, setClearModalOpen] = useState(false);
+  const [bannerNotice, setBannerNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+
   useEffect(() => {
-    setDate(focusDate || todayIso);
-  }, [room.id, focusDate, todayIso]);
+    setDate(focusDate || defaultDate);
+  }, [room.id, focusDate, defaultDate]);
+
+  useEffect(() => {
+    setUnlockedDates([]);
+    setBannerNotice(null);
+    setClearModalOpen(false);
+  }, [room.id]);
 
   const [query, setQuery] = useState("");
   const [addModalTab, setAddModalTab] = useState<"single" | "paste" | null>(null);
   const [editingStudent, setEditingStudent] = useState<StoredStudent | null>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
 
-  const markedDates = useMemo(() => {
-    const dates = new Set<string>();
-    const prefix = `${room.id}:`;
+  const markedCountByDate = useMemo(() => {
+    const validStudents = new Set(students.map((student) => student.id));
+    const counts = new Map<string, number>();
     for (const [key, status] of Object.entries(attendance)) {
-      if (!key.startsWith(prefix)) continue;
+      const parsed = parseAttendanceKey(key);
+      if (!parsed || parsed.classId !== room.id) continue;
+      if (!validStudents.has(parsed.studentId)) continue;
       if (status === "present" || status === "absent") {
-        const parts = key.split(":");
-        const iso = parts[parts.length - 1];
-        if (iso) dates.add(iso);
+        counts.set(parsed.date, (counts.get(parsed.date) ?? 0) + 1);
       }
     }
-    return dates;
-  }, [attendance, room.id]);
+    return counts;
+  }, [attendance, room.id, students]);
+
+  const markedDates = useMemo(() => new Set(markedCountByDate.keys()), [markedCountByDate]);
+  const offScheduleMarkedDates = useMemo(() => {
+    if (weekdays.length === 0) return [];
+    return [...markedDates]
+      .filter((iso) => !weekdays.includes(weekdayOf(iso)))
+      .sort((a, b) => b.localeCompare(a));
+  }, [markedDates, weekdays]);
+
+  const stripDates = useMemo(
+    () => buildSessionStrip(date, weekdays, markedDates, date),
+    [date, weekdays, markedDates],
+  );
+  const hiddenOffScheduleDates = offScheduleMarkedDates.filter((iso) => !stripDates.includes(iso));
+
+  useEffect(() => {
+    const strip = stripRef.current;
+    const chip = strip?.querySelector<HTMLElement>('[data-active-chip="true"]');
+    if (!strip || !chip) return;
+    const left = chip.offsetLeft - (strip.clientWidth - chip.offsetWidth) / 2;
+    strip.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
+  }, [date, stripDates.length]);
 
   const needle = query.trim().toLowerCase();
-  const rows = students.filter((student) => `${student.name} ${student.phone} ${student.note ?? ""}`.toLowerCase().includes(needle));
+  const rows = students.filter((student) =>
+    `${student.name} ${student.phone} ${student.note ?? ""}`.toLowerCase().includes(needle),
+  );
   const roll = sessionRollSummary(room.id, date, students, attendance);
+  const unmarkedIds = students
+    .filter((student) => !readStatus(attendance, room.id, student.id, date))
+    .map((student) => student.id);
+
+  const isOffSchedule = weekdays.length > 0 && !weekdays.includes(weekdayOf(date));
+  const isUnlocked = unlockedDates.includes(date);
+  const isLocked = isOffSchedule && roll.marked === 0 && !isUnlocked;
+
+  function unlockCurrentDate() {
+    setUnlockedDates((prev) => (prev.includes(date) ? prev : [...prev, date]));
+  }
+
+  function lockCurrentDate() {
+    setUnlockedDates((prev) => prev.filter((item) => item !== date));
+  }
+
+  function handleStatusPress(student: StoredStudent, item: (typeof statuses)[number]) {
+    if (isLocked) return;
+    const current = readStatus(attendance, room.id, student.id, date);
+    if (current === item.id) {
+      onClearStatus?.(room.id, student.id, date);
+    } else {
+      onStatus(room.id, student.id, date, item.id);
+    }
+  }
+
+  function handleConfirmClear() {
+    if (!onClearSession) return;
+    const countBefore = roll.marked;
+    const res = onClearSession(room.id, date);
+    setClearModalOpen(false);
+    setUnlockedDates((prev) => prev.filter((item) => item !== date));
+    if (res && !res.ok) {
+      setBannerNotice({ tone: "error", text: "Không thể xóa điểm danh (bộ nhớ trình duyệt đang bị đầy hoặc chặn)." });
+      return;
+    }
+    const removed = res && typeof res.removed === "number" ? res.removed : countBefore;
+    setBannerNotice({
+      tone: "success",
+      text: `Đã hủy điểm danh ngày ${formatViDate(date)} (${removed} bản ghi).`,
+    });
+  }
 
   return (
     <section className="rounded-2xl border border-[#CBD5E1] bg-white shadow-sm">
@@ -737,17 +928,19 @@ function ClassHome({
         <div className="flex flex-wrap items-center gap-2">
           <SessionDatePicker
             value={date}
+            defaultDate={defaultDate}
+            isTodayScheduled={isTodayScheduled}
             weekdays={weekdays}
             markedDates={markedDates}
             onChange={setDate}
           />
-          {date !== todayIso ? (
+          {date !== defaultDate ? (
             <button
               type="button"
-              onClick={() => setDate(todayIso)}
+              onClick={() => setDate(defaultDate)}
               className="h-10 cursor-pointer rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-semibold text-[#2563EB] transition hover:border-[#2563EB] hover:bg-[#EFF6FF]"
             >
-              Hôm nay
+              {isTodayScheduled ? "Về hôm nay" : `Buổi gần nhất (${formatShortDayDate(defaultDate)})`}
             </button>
           ) : null}
           {students.length > 0 ? (
@@ -778,8 +971,327 @@ function ClassHome({
         </div>
       </div>
 
-      <div className="p-4 sm:p-5">
-        <div className="overflow-visible rounded-xl border border-[#CBD5E1] bg-white">
+      {weekdays.length > 0 || markedDates.size > 0 ? (
+        <div className="border-b border-[#E2E8F0] bg-[#F8FAFC]/70 px-4 py-2.5 sm:px-5">
+          <div ref={stripRef} className="relative flex items-center gap-2 overflow-x-auto pb-0.5">
+            {stripDates.map((iso) => {
+              const active = iso === date;
+              const offSched = weekdays.length > 0 && !weekdays.includes(weekdayOf(iso));
+              const chipRoll = sessionRollSummary(room.id, iso, students, attendance);
+              const isToday = iso === todayIso;
+              const statusText =
+                chipRoll.marked > 0
+                  ? offSched
+                    ? `Ngoài lịch · ${chipRoll.present}/${chipRoll.total}`
+                    : `${chipRoll.present}/${chipRoll.total}`
+                  : offSched
+                    ? "Ngoài lịch"
+                    : isToday
+                      ? "Hôm nay"
+                      : iso > todayIso
+                        ? "Sắp tới"
+                        : "Chưa tích";
+
+              const chipTone = active
+                ? offSched
+                  ? "border-[#D97706] bg-[#D97706] text-white shadow-xs"
+                  : "border-[#2563EB] bg-[#2563EB] text-white shadow-xs"
+                : offSched
+                  ? "border-[#FCD34D] bg-[#FFFBEB] text-[#92400E] hover:border-[#D97706]"
+                  : chipRoll.marked > 0
+                    ? "border-[#BBF7D0] bg-[#F0FDF4] text-[#166534] hover:border-[#16A34A]"
+                    : "border-[#CBD5E1] bg-white text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]";
+
+              return (
+                <button
+                  key={iso}
+                  type="button"
+                  data-active-chip={active ? "true" : undefined}
+                  onClick={() => setDate(iso)}
+                  className={`flex shrink-0 cursor-pointer flex-col items-start rounded-xl border px-3 py-1.5 text-left transition ${chipTone}`}
+                >
+                  <span className="text-xs font-bold leading-4 tabular-nums">
+                    {formatShortDayDate(iso)}
+                    {isToday && chipRoll.marked > 0 ? " · Hôm nay" : ""}
+                  </span>
+                  <span
+                    className={`mt-0.5 text-[11px] font-semibold leading-3 tabular-nums ${
+                      active
+                        ? "text-white/90"
+                        : offSched
+                          ? "text-[#B45309]"
+                          : chipRoll.marked > 0
+                            ? "text-[#15803D]"
+                            : "text-[#64748B]"
+                    }`}
+                  >
+                    {statusText}
+                  </span>
+                </button>
+              );
+            })}
+
+            {hiddenOffScheduleDates.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setDate(hiddenOffScheduleDates[0])}
+                className="inline-flex h-[46px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[#FCD34D] bg-[#FFFBEB] px-3 text-xs font-bold text-[#B45309] transition hover:border-[#D97706]"
+              >
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>{hiddenOffScheduleDates.length} buổi ngoài lịch</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="space-y-3 p-4 sm:p-5">
+        {bannerNotice ? (
+          <div
+            className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+              bannerNotice.tone === "success"
+                ? "border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]"
+                : "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+            }`}
+          >
+            <span>{bannerNotice.text}</span>
+            <button
+              type="button"
+              aria-label="Đóng thông báo"
+              onClick={() => setBannerNotice(null)}
+              className="grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-lg hover:bg-black/5"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
+
+        {isLocked ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FCD34D] bg-[#FFFBEB] px-4 py-3">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#92400E]">
+                  {formatViDate(date)} không nằm trong lịch học ({scheduleLabel}) của lớp này.
+                </p>
+                <p className="mt-0.5 text-xs text-[#B45309]">
+                  Các nút điểm danh đang tạm khóa để tránh tích nhầm ngày.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDate(defaultDate)}
+                className="h-9 cursor-pointer rounded-xl bg-[#2563EB] px-3 text-xs font-semibold text-white transition hover:bg-[#1D4ED8]"
+              >
+                Chuyển về {formatShortDayDate(defaultDate)}
+              </button>
+              <button
+                type="button"
+                onClick={unlockCurrentDate}
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[#F59E0B] bg-white px-3 text-xs font-semibold text-[#92400E] transition hover:bg-[#FEF3C7]"
+              >
+                <Unlock className="h-3.5 w-3.5" />
+                <span>Mở điểm danh buổi học bù</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {isOffSchedule && !isLocked && roll.marked > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FCD34D] bg-[#FFFBEB] px-4 py-3">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#92400E]">
+                  {formatViDate(date)} nằm ngoài lịch học ({scheduleLabel}) và đang có {roll.marked} học sinh đã điểm danh.
+                </p>
+                <p className="mt-0.5 text-xs text-[#B45309]">
+                  Nếu tích nhầm ngày, hủy buổi này rồi chọn đúng ngày để điểm danh lại.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onClearSession ? (
+                <button
+                  type="button"
+                  onClick={() => setClearModalOpen(true)}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-[#FECACA] bg-white px-3 text-xs font-semibold text-[#B91C1C] transition hover:bg-[#FEF2F2]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Hủy buổi này</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {isOffSchedule && !isLocked && roll.marked === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FCD34D] bg-[#FFFBEB]/70 px-3.5 py-2 text-xs font-semibold text-[#92400E]">
+            <span>Đang mở điểm danh buổi học bù (ngoài lịch {scheduleLabel}).</span>
+            <button
+              type="button"
+              onClick={lockCurrentDate}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-[#F59E0B] bg-white px-2.5 text-[11px] font-bold text-[#92400E] hover:bg-[#FEF3C7]"
+            >
+              <Lock className="h-3 w-3" />
+              <span>Khóa lại</span>
+            </button>
+          </div>
+        ) : null}
+
+        {students.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-[#64748B]">
+              {roll.marked > 0 ? (
+                <span className="tabular-nums">
+                  Có mặt: <strong className="text-[#15803D]">{roll.present}</strong> · Nghỉ:{" "}
+                  <strong className="text-[#B91C1C]">{roll.absent}</strong>
+                  {unmarkedIds.length > 0 ? ` · Chưa tích: ${unmarkedIds.length}` : ""}
+                  {" — Bấm lại nút đang chọn để bỏ đánh dấu."}
+                </span>
+              ) : (
+                "Bấm lại nút đang chọn nếu muốn bỏ đánh dấu từng em."
+              )}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {!isLocked && onMarkAll && unmarkedIds.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => onMarkAll(room.id, date, unmarkedIds)}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3 text-xs font-semibold text-[#15803D] transition hover:bg-[#DCFCE7] md:h-9"
+                >
+                  <CheckCheck className="h-3.5 w-3.5" />
+                  <span>{roll.marked === 0 ? "Có mặt cả lớp" : `Có mặt còn lại (${unmarkedIds.length})`}</span>
+                </button>
+              ) : null}
+              {!isOffSchedule && roll.marked > 0 && onClearSession ? (
+                <button
+                  type="button"
+                  onClick={() => setClearModalOpen(true)}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-[#FECACA] bg-white px-3 text-xs font-semibold text-[#B91C1C] transition hover:bg-[#FEF2F2] md:h-9"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Hủy buổi</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="space-y-2.5 md:hidden">
+          {students.length === 0 ? (
+            <div className="rounded-xl border border-[#E2E8F0] bg-white px-4 py-8 text-center">
+              <p className="text-sm font-medium text-[#475569]">Lớp chưa có học sinh nào.</p>
+              <p className="mt-1 text-xs text-[#64748B]">Thêm từng em hoặc dán danh sách từ Zalo / Excel để bắt đầu điểm danh.</p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAddModalTab("single")}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 text-sm font-semibold text-white transition hover:bg-[#1D4ED8]"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>Thêm học sinh</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddModalTab("paste")}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3.5 text-sm font-semibold text-[#334155] transition hover:border-[#2563EB] hover:text-[#2563EB]"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                  <span>Dán nhanh danh sách</span>
+                </button>
+              </div>
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="rounded-xl border border-[#E2E8F0] bg-white px-4 py-6 text-sm text-[#64748B]">
+              {query.trim()
+                ? <>Không tìm thấy học sinh khớp với &ldquo;{query}&rdquo;.</>
+                : "Danh sách học sinh đang trống."}
+            </div>
+          ) : (
+            rows.map((student, index) => {
+              const status = readStatus(attendance, room.id, student.id, date);
+              const totals = countMarks(sessionMarks(attendance, room.id, student.id));
+              const tel = student.phone ? phoneTelHref(student.phone) : "";
+              return (
+                <div key={student.id} className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="min-w-0 flex-1 font-semibold text-[#0F172A]">
+                      <span className="mr-1.5 tabular-nums text-[#64748B]">{index + 1}.</span>
+                      <span className="break-words">{student.name}</span>
+                    </p>
+                    <StudentRowMenu
+                      studentName={student.name}
+                      onEdit={() => setEditingStudent(student)}
+                      onDelete={() => {
+                        if (window.confirm(`Xóa học sinh ${student.name} khỏi lớp?`)) {
+                          onDeleteStudent(room.id, student.id);
+                        }
+                      }}
+                    />
+                  </div>
+                  <p className="mt-1 text-xs text-[#64748B]">
+                    {tel ? (
+                      <a href={`tel:${tel}`} className="inline-flex min-h-8 items-center -my-2 py-2 font-medium text-[#2563EB]">
+                        {student.phone}
+                      </a>
+                    ) : (
+                      "Chưa có SĐT"
+                    )}
+                    <span className="text-[#94A3B8]"> · </span>
+                    Có mặt {totals.attended} · Nghỉ {totals.absent}
+                  </p>
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    {statuses.map((item) => {
+                      const active = status === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={isLocked}
+                          aria-pressed={active}
+                          title={
+                            isLocked
+                              ? "Ngày ngoài lịch đang tạm khóa"
+                              : active
+                                ? "Bấm lại để bỏ đánh dấu"
+                                : undefined
+                          }
+                          onClick={() => handleStatusPress(student, item)}
+                          className={`h-11 rounded-lg border text-sm font-semibold transition ${
+                            isLocked ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                          }`}
+                          style={
+                            isLocked
+                              ? { borderColor: "#E2E8F0", backgroundColor: "#F8FAFC", color: "#94A3B8" }
+                              : active
+                                ? { backgroundColor: item.active, borderColor: item.active, color: item.text }
+                                : { borderColor: "#CBD5E1", backgroundColor: "#FFFFFF", color: "#334155" }
+                          }
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-2">
+                    <InlineNoteCell
+                      value={student.note ?? ""}
+                      onCommit={(nextNote) => {
+                        if (nextNote === (student.note ?? "")) return;
+                        onSaveStudent({ ...student, note: nextNote });
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden overflow-visible rounded-xl border border-[#CBD5E1] bg-white md:block">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[860px] border-collapse text-left text-sm">
               <thead className="border-b border-[#CBD5E1] bg-[#F1F5F9] text-[11px] font-bold tracking-wider text-[#64748B] uppercase">
@@ -853,13 +1365,25 @@ function ClassHome({
                                 <button
                                   key={item.id}
                                   type="button"
+                                  disabled={isLocked}
                                   aria-pressed={active}
-                                  onClick={() => onStatus(room.id, student.id, date, item.id)}
-                                  className="h-8 cursor-pointer rounded-lg border px-2.5 text-xs font-semibold transition"
+                                  title={
+                                    isLocked
+                                      ? "Ngày ngoài lịch đang tạm khóa"
+                                      : active
+                                        ? "Bấm lại để bỏ đánh dấu"
+                                        : undefined
+                                  }
+                                  onClick={() => handleStatusPress(student, item)}
+                                  className={`h-8 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                                    isLocked ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                                  }`}
                                   style={
-                                    active
-                                      ? { backgroundColor: item.active, borderColor: item.active, color: item.text }
-                                      : { borderColor: "#CBD5E1", backgroundColor: "#FFFFFF", color: "#334155" }
+                                    isLocked
+                                      ? { borderColor: "#E2E8F0", backgroundColor: "#F8FAFC", color: "#94A3B8" }
+                                      : active
+                                        ? { backgroundColor: item.active, borderColor: item.active, color: item.text }
+                                        : { borderColor: "#CBD5E1", backgroundColor: "#FFFFFF", color: "#334155" }
                                   }
                                 >
                                   {item.label}
@@ -898,6 +1422,16 @@ function ClassHome({
         </div>
       </div>
 
+      {clearModalOpen ? (
+        <ClearSessionModal
+          date={date}
+          markedCount={roll.marked}
+          paidCount={countPaidInMonth(payments, room.id, date)}
+          onClose={() => setClearModalOpen(false)}
+          onConfirm={handleConfirmClear}
+        />
+      ) : null}
+
       {addModalTab ? (
         <AddStudentsModal
           initialMode={addModalTab}
@@ -920,6 +1454,80 @@ function ClassHome({
         />
       ) : null}
     </section>
+  );
+}
+
+function ClearSessionModal({
+  date,
+  markedCount,
+  paidCount,
+  onClose,
+  onConfirm,
+}: {
+  date: string;
+  markedCount: number;
+  paidCount: number;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-[#0F172A]/40 p-4 sm:items-center">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-4 shadow-lg sm:p-5">
+        <div className="flex items-center justify-between">
+          <p className="font-heading text-lg font-extrabold text-[#0F172A]">Hủy buổi điểm danh</p>
+          <button
+            type="button"
+            aria-label="Đóng"
+            onClick={onClose}
+            className="grid h-10 w-10 cursor-pointer place-items-center rounded-lg text-[#64748B] transition hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <p className="mt-3 text-sm text-[#334155]">
+          Xóa toàn bộ điểm danh ngày <strong>{formatViDate(date)}</strong> (
+          <strong className="tabular-nums">{markedCount}</strong> học sinh)? Ngày này sẽ không còn tính vào số buổi học phí tháng{" "}
+          <strong className="tabular-nums">{formatMonthYear(date)}</strong>.
+        </p>
+
+        {paidCount > 0 ? (
+          <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#FCD34D] bg-[#FFFBEB] p-3 text-xs font-medium text-[#92400E]">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" />
+            <span>
+              Tháng {formatMonthYear(date)} đã có <strong>{paidCount} học sinh</strong> được đánh dấu{" "}
+              <strong>đã đóng học phí</strong>. Xóa buổi này có thể làm lệch số buổi trên phiếu thu đã gửi phụ huynh.
+            </span>
+          </div>
+        ) : null}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-10 cursor-pointer rounded-xl border border-[#CBD5E1] px-4 text-sm font-semibold text-[#475569] hover:bg-[#F8FAFC]"
+          >
+            Giữ lại
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-[#B91C1C] px-4 text-sm font-semibold text-white hover:bg-[#991B1B]"
+          >
+            <Trash2 className="h-4 w-4" />
+            <span>Xóa buổi này</span>
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -968,7 +1576,7 @@ function InlineNoteCell({
             setEditing(false);
           }
         }}
-        className="h-8 w-full rounded-lg border border-[#2563EB] bg-white px-2.5 text-xs text-[#0F172A] outline-none"
+        className="h-10 w-full rounded-lg border border-[#2563EB] bg-white px-2.5 text-xs text-[#0F172A] outline-none md:h-8"
       />
     );
   }
@@ -977,7 +1585,7 @@ function InlineNoteCell({
     <button
       type="button"
       onClick={() => setEditing(true)}
-      className="flex min-h-[32px] w-full cursor-text items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs transition hover:bg-[#F1F5F9]/80"
+      className="flex min-h-10 w-full cursor-text items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs transition hover:bg-[#F1F5F9]/80 md:min-h-[32px]"
     >
       {value ? (
         <span className="line-clamp-2 font-medium text-[#334155]">{value}</span>
@@ -1057,7 +1665,7 @@ function StudentRowMenu({
         aria-label={`Tùy chọn cho ${studentName}`}
         title="Sửa / Xóa học sinh"
         onClick={toggleMenu}
-        className={`inline-grid h-8 w-8 cursor-pointer place-items-center rounded-lg border transition ${
+        className={`inline-grid h-10 w-10 shrink-0 cursor-pointer place-items-center rounded-lg border transition md:h-8 md:w-8 ${
           open
             ? "border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]"
             : "border-transparent text-[#64748B] hover:border-[#E2E8F0] hover:bg-white hover:text-[#0F172A]"
@@ -1113,11 +1721,15 @@ function StudentRowMenu({
 
 function SessionDatePicker({
   value,
+  defaultDate,
+  isTodayScheduled,
   weekdays,
   markedDates,
   onChange,
 }: {
   value: string;
+  defaultDate: string;
+  isTodayScheduled: boolean;
   weekdays: number[];
   markedDates: Set<string>;
   onChange: (next: string) => void;
@@ -1128,6 +1740,7 @@ function SessionDatePicker({
   const [viewMonth, setViewMonth] = useState(selectedDate.getMonth());
   const boxRef = useRef<HTMLDivElement>(null);
   const todayIso = localISODate();
+  const validWeekdays = useMemo(() => normalizeWeekdays(weekdays), [weekdays]);
 
   useEffect(() => {
     setViewYear(selectedDate.getFullYear());
@@ -1165,38 +1778,16 @@ function SessionDatePicker({
 
   return (
     <div className="relative" ref={boxRef}>
-      <div className="inline-flex h-10 items-center rounded-xl border border-[#CBD5E1] bg-white p-0.5">
-        <button
-          type="button"
-          aria-label="Buổi trước"
-          title="Buổi trước"
-          onClick={() => onChange(shiftSession(value, weekdays, -1))}
-          className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
-
-        <button
-          type="button"
-          aria-expanded={open}
-          title="Chọn ngày để tra cứu điểm danh"
-          onClick={() => setOpen((current) => !current)}
-          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-sm font-semibold text-[#0F172A] hover:bg-[#F8FAFC]"
-        >
-          <Calendar className="h-3.5 w-3.5 text-[#2563EB]" />
-          <span className="tabular-nums">{formatViDate(value)}</span>
-        </button>
-
-        <button
-          type="button"
-          aria-label="Buổi sau"
-          title="Buổi sau"
-          onClick={() => onChange(shiftSession(value, weekdays, 1))}
-          className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-      </div>
+      <button
+        type="button"
+        aria-expanded={open}
+        title="Chọn ngày để tra cứu hoặc điểm danh học bù"
+        onClick={() => setOpen((current) => !current)}
+        className="inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3 text-sm font-semibold text-[#0F172A] transition hover:border-[#2563EB] hover:bg-[#F8FAFC] md:h-10"
+      >
+        <Calendar className="h-3.5 w-3.5 text-[#2563EB]" />
+        <span className="tabular-nums">{formatViDate(value)}</span>
+      </button>
 
       {open ? (
         <div className="absolute left-0 z-30 mt-1.5 w-72 rounded-2xl border border-[#CBD5E1] bg-white p-3 shadow-lg">
@@ -1235,7 +1826,22 @@ function SessionDatePicker({
               if (!cell) return <span key={`empty-${index}`} className="h-9" />;
               const isSelected = cell.iso === value;
               const isToday = cell.iso === todayIso;
-              const hasSession = weekdays.includes(cell.weekday) || markedDates.has(cell.iso);
+              const isMarked = markedDates.has(cell.iso);
+              const isScheduled = validWeekdays.includes(cell.weekday);
+              const isMarkedOff = isMarked && validWeekdays.length > 0 && !isScheduled;
+
+              const dotColor = isSelected
+                ? isMarked || isScheduled
+                  ? "bg-white"
+                  : "bg-transparent"
+                : isMarkedOff
+                  ? "bg-[#D97706]"
+                  : isMarked
+                    ? "bg-[#15803D]"
+                    : isScheduled
+                      ? "bg-[#2563EB]"
+                      : "bg-transparent";
+
               return (
                 <button
                   key={cell.iso}
@@ -1246,33 +1852,60 @@ function SessionDatePicker({
                   }}
                   className={`relative flex h-9 cursor-pointer flex-col items-center justify-center rounded-lg text-xs font-semibold tabular-nums transition ${
                     isSelected
-                      ? "bg-[#2563EB] font-bold text-white"
+                      ? isMarkedOff
+                        ? "bg-[#D97706] font-bold text-white"
+                        : "bg-[#2563EB] font-bold text-white"
                       : isToday
                         ? "bg-[#EFF6FF] font-bold text-[#2563EB]"
                         : "text-[#0F172A] hover:bg-[#F1F5F9]"
                   }`}
                 >
                   <span>{cell.day}</span>
-                  <span
-                    className={`mt-0.5 h-1 w-1 rounded-full ${
-                      hasSession ? (isSelected ? "bg-white" : "bg-[#2563EB]") : "bg-transparent"
-                    }`}
-                  />
+                  <span className={`mt-0.5 h-1.5 w-1.5 rounded-full ${dotColor}`} />
                 </button>
               );
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              onChange(todayIso);
-              setOpen(false);
-            }}
-            className="mt-2.5 h-8 w-full cursor-pointer rounded-lg border border-[#E2E8F0] text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
-          >
-            Về hôm nay
-          </button>
+          <div className="mt-2.5 flex items-center justify-center gap-3 border-t border-[#F1F5F9] pt-2 text-[10px] font-semibold text-[#64748B]">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB]" />
+              Lịch học
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#15803D]" />
+              Đã tích
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#D97706]" />
+              Ngoài lịch
+            </span>
+          </div>
+
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onChange(defaultDate);
+                setOpen(false);
+              }}
+              className="h-8 flex-1 cursor-pointer rounded-lg border border-[#E2E8F0] text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+            >
+              {isTodayScheduled ? "Về hôm nay" : "Về buổi gần nhất"}
+            </button>
+            {!isTodayScheduled ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onChange(todayIso);
+                  setOpen(false);
+                }}
+                className="h-8 cursor-pointer rounded-lg border border-[#E2E8F0] px-2.5 text-xs font-semibold text-[#475569] hover:bg-[#F8FAFC]"
+              >
+                Hôm nay
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
     </div>
@@ -1296,7 +1929,7 @@ function AddStudentsModal({
 
   return (
     <div className="fixed inset-0 z-30 flex items-end justify-center bg-[#0F172A]/40 p-4 sm:items-center">
-      <div className="w-full max-w-md rounded-2xl border border-[#CBD5E1] bg-white p-4 shadow-lg sm:p-5">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-4 shadow-lg sm:p-5">
         <div className="flex items-center justify-between">
           <p className="font-heading text-lg font-extrabold text-[#0F172A]">Thêm học sinh</p>
           <button
@@ -1445,7 +2078,7 @@ function EditStudentModal({
 
   return (
     <div className="fixed inset-0 z-30 flex items-end justify-center bg-[#0F172A]/40 p-4 sm:items-center">
-      <div className="w-full max-w-md rounded-2xl border border-[#CBD5E1] bg-white p-4 shadow-lg sm:p-5">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-4 shadow-lg sm:p-5">
         <div className="mb-3 flex items-center justify-between">
           <p className="font-heading text-lg font-extrabold text-[#0F172A]">Sửa thông tin học sinh</p>
           <button
@@ -1853,7 +2486,7 @@ export function ClassFormModal({
 }) {
   return (
     <div className="fixed inset-0 z-30 flex items-end justify-center bg-[#0F172A]/40 p-4 sm:items-center">
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-4 sm:p-5">
+      <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-4 sm:p-5">
         <div className="mb-3 flex items-center justify-between">
           <p className="font-heading text-lg font-extrabold">{title}</p>
           <button

@@ -23,6 +23,7 @@ import {
   Minus,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Search,
@@ -38,6 +39,15 @@ import { useSentMarks } from "@/components/demo/StudentPickList";
 import type { DemoAttempt, ManualScore } from "@/data/mockDemoData";
 import { MenuSelect } from "@/components/ui/MenuSelect";
 import { examSlug, localISODate, type StoredExam, type StoredStudent } from "@/lib/classStore";
+import {
+  attemptsToMerge,
+  fetchExamSubmissions,
+  markSubmissionsSeen,
+  readSeenSubmissions,
+} from "@/lib/submission-map";
+import { workspaceExamId, workspaceStudentId } from "@/lib/stable-id";
+import { getSupabase } from "@/lib/supabaseClient";
+import { newExamSlug } from "@/lib/exam-public";
 import { uploadExamFile, examFileKind } from "@/lib/examFile";
 import {
   EXAM_SYNC_EVENT,
@@ -893,7 +903,7 @@ function PartField({
           committingRef.current = false;
         }
       }}
-      className="h-8 w-16 rounded-xl border border-[#E2E8F0] px-2 text-sm"
+      className="h-10 w-16 rounded-xl border border-[#E2E8F0] px-2 text-sm md:h-8"
     />
   );
 }
@@ -941,6 +951,18 @@ export function GradePanel({
   const [nowStamp, setNowStamp] = useState("");
   const [hoveredBand, setHoveredBand] = useState<string | null>(null);
   const [submissions, setSubmissions] = useState<RawSubmission[]>([]);
+  const [submitLoadNote, setSubmitLoadNote] = useState("");
+  const [refreshingSubs, setRefreshingSubs] = useState(false);
+  const [unseenByExam, setUnseenByExam] = useState<Record<string, string[]>>({});
+  const [submissionIdByStudent, setSubmissionIdByStudent] = useState<Record<string, string>>({});
+  const attemptsRef = useRef(attempts);
+  const studentsRef = useRef(students);
+  const examsRef = useRef(exams);
+  const onAttemptRef = useRef(onAttempt);
+  attemptsRef.current = attempts;
+  studentsRef.current = students;
+  examsRef.current = exams;
+  onAttemptRef.current = onAttempt;
 
   const [archiveQuery, setArchiveQuery] = useState("");
   const [archiveStatus, setArchiveStatus] = useState<"all" | ExamStatus>("all");
@@ -1016,6 +1038,91 @@ export function GradePanel({
   const exam = (visibleExams.find((item) => item.id === examId) ?? visibleExams[0] ?? null) as ExamExtended | null;
   const targetExamId = exam?.id ?? "";
 
+  const pullSubmissions = useCallback(async (examIds?: string[]) => {
+    const supabase = getSupabase();
+    if (!supabase) return;
+    const { data } = await supabase.auth.getUser();
+    const userId = data.user?.id;
+    if (!userId) return;
+
+    const targets = examsRef.current.filter((item) => !examIds || examIds.includes(item.id));
+    if (targets.length === 0) return;
+
+    setRefreshingSubs(true);
+    let failed = false;
+    const seen = readSeenSubmissions();
+    const nextUnseen: Record<string, string[]> = {};
+    const nextIds: Record<string, string> = {};
+
+    for (const item of targets) {
+      const loaded = await fetchExamSubmissions(workspaceExamId(userId, item.id));
+      if (!loaded.ok) {
+        if (loaded.status !== 404) failed = true;
+        continue;
+      }
+      const classStudents = studentsRef.current.filter((student) => student.classId === item.classId);
+      const merged = attemptsToMerge({
+        userId,
+        exam: item,
+        students: classStudents,
+        attempts: attemptsRef.current,
+        submissions: loaded.submissions,
+      });
+      for (const attempt of merged) onAttemptRef.current(attempt);
+
+      const unseen: string[] = [];
+      for (const submission of loaded.submissions) {
+        const student = classStudents.find(
+          (entry) => workspaceStudentId(userId, item.classId, entry.id) === submission.studentId,
+        );
+        if (!student) continue;
+        nextIds[`${item.id}:${student.id}`] = submission.id;
+        if (!seen.has(submission.id)) unseen.push(submission.id);
+      }
+      nextUnseen[item.id] = unseen;
+    }
+
+    setSubmissionIdByStudent((current) => ({ ...current, ...nextIds }));
+    setUnseenByExam((current) => ({ ...current, ...nextUnseen }));
+    setSubmitLoadNote(failed ? "Chưa tải được bài nộp." : "");
+    setRefreshingSubs(false);
+  }, []);
+
+  useEffect(() => {
+    void pullSubmissions();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void pullSubmissions();
+    }, 30000);
+    function onVisible() {
+      if (document.visibilityState === "visible") void pullSubmissions();
+    }
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [pullSubmissions, classId, exams.map((item) => item.id).join(",")]);
+
+  useEffect(() => {
+    if (viewMode !== "grading" || !targetExamId) return;
+    void pullSubmissions([targetExamId]);
+  }, [viewMode, targetExamId, pullSubmissions]);
+
+  function markStudentSeen(localExamId: string, studentId: string) {
+    const submissionId = submissionIdByStudent[`${localExamId}:${studentId}`];
+    if (!submissionId) return;
+    markSubmissionsSeen([submissionId]);
+    setUnseenByExam((current) => ({
+      ...current,
+      [localExamId]: (current[localExamId] ?? []).filter((id) => id !== submissionId),
+    }));
+  }
+
+  function isNewSubmission(localExamId: string, studentId: string) {
+    const submissionId = submissionIdByStudent[`${localExamId}:${studentId}`];
+    return Boolean(submissionId && (unseenByExam[localExamId] ?? []).includes(submissionId));
+  }
+
   useEffect(() => {
     if (!statusToast) return;
     const timer = window.setTimeout(() => {
@@ -1077,6 +1184,12 @@ export function GradePanel({
     exam && (exam.part1.length > 0 || exam.part2.length > 0 || exam.part3.length > 0),
   );
   const hasEssay = Boolean(exam && (exam.essay?.length ?? 0) > 0);
+
+  function commitPart(row: GradedRow, partKey: keyof ManualScore, value: number) {
+    if (!exam || !paper) return;
+    markStudentSeen(exam.id, row.student.id);
+    onAttempt(withManual(exam, row.student, row.attempt, row.grade, partKey, value, paper));
+  }
 
   const classAttempts = useMemo(
     () => (targetExamId ? attempts.filter((item) => item.examId === targetExamId) : []),
@@ -1700,18 +1813,35 @@ export function GradePanel({
             </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setEditingExam(null);
-              setCreatorOpen(true);
-            }}
-            className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
-          >
-            <Plus className="h-4 w-4" />
-            Tạo đề
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void pullSubmissions()}
+              disabled={refreshingSubs}
+              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm font-semibold text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB] disabled:opacity-60"
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshingSubs ? "animate-spin" : ""}`} />
+              Làm mới
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingExam(null);
+                setCreatorOpen(true);
+              }}
+              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+            >
+              <Plus className="h-4 w-4" />
+              Tạo đề
+            </button>
+          </div>
         </div>
+      ) : null}
+
+      {submitLoadNote ? (
+        <p className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-sm font-medium text-[#B91C1C]">
+          {submitLoadNote}
+        </p>
       ) : null}
 
       {viewMode === "archive" ? (
@@ -1724,7 +1854,7 @@ export function GradePanel({
                 value={archiveQuery}
                 onChange={(e) => setArchiveQuery(e.target.value)}
                 placeholder="Tìm theo tên phiếu trả lời..."
-                className="h-9 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pr-8 pl-9 text-xs font-medium text-[#0F172A] outline-none focus:border-[#2563EB] focus:bg-white"
+                className="h-10 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pr-8 pl-9 text-xs font-medium text-[#0F172A] outline-none focus:border-[#2563EB] focus:bg-white md:h-9"
               />
               {archiveQuery ? (
                 <button
@@ -1743,7 +1873,7 @@ export function GradePanel({
                 aria-label="Lọc theo trạng thái"
                 value={archiveStatus}
                 onChange={(e) => setArchiveStatus(e.target.value as "all" | ExamStatus)}
-                className="h-9 w-full cursor-pointer appearance-none rounded-xl border border-[#E2E8F0] bg-white pr-8 pl-3 text-xs font-medium text-[#334155] outline-none focus:border-[#2563EB]"
+                className="h-10 w-full cursor-pointer appearance-none rounded-xl border border-[#E2E8F0] bg-white pr-8 pl-3 text-xs font-medium text-[#334155] outline-none focus:border-[#2563EB] md:h-9"
               >
                 <option value="all">Mọi trạng thái</option>
                 <option value="open">Đang mở</option>
@@ -1759,7 +1889,190 @@ export function GradePanel({
               {visibleExams.length === 0 ? "Chưa có phiếu trả lời" : "Không tìm thấy phiếu trả lời"}
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
+            <>
+            <div className="space-y-2.5 md:hidden">
+              {archiveItems.map(({ exam: item, phase, submittedCount, pendingCount, avgScore }, index) => {
+                const isClosed = phase === "closed";
+                const isScheduled = phase === "scheduled";
+                const isCopied = copiedExamId === item.id;
+                const isMenuOpen = openMenuId === item.id;
+                const isStatusOpen = statusMenuId === item.id;
+                const totalStudents = students.length;
+                const submitPercent =
+                  totalStudents > 0 ? Math.min(100, Math.round((submittedCount / totalStudents) * 100)) : 0;
+                const isFullSubmitted = totalStudents > 0 && submittedCount >= totalStudents;
+                const showClosedDivider =
+                  archiveStatus !== "closed" && index === firstClosedIndex && closedCount > 0;
+                const openGrading = () => {
+                  handleSelectExam(item.id);
+                  setViewMode("grading");
+                };
+
+                return (
+                  <Fragment key={item.id}>
+                    {showClosedDivider ? (
+                      <p className="px-1 pt-1 text-[11px] font-bold tracking-wide text-[#64748B] uppercase">
+                        Đã kết thúc ({closedCount})
+                      </p>
+                    ) : null}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={openGrading}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openGrading();
+                        }
+                      }}
+                      className={`cursor-pointer rounded-xl border border-[#E2E8F0] p-3.5 ${
+                        isClosed ? "bg-[#FAFAFA]" : "bg-white"
+                      }`}
+                    >
+                      <p
+                        className={`font-heading text-sm leading-snug break-words ${
+                          isClosed ? "font-semibold text-[#64748B]" : "font-bold text-[#0F172A]"
+                        }`}
+                      >
+                        {item.title}
+                      </p>
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          aria-haspopup="menu"
+                          aria-expanded={isStatusOpen}
+                          data-status-menu-trigger="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleStatusMenu(item.id, e.currentTarget);
+                          }}
+                          className={`inline-flex h-10 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-semibold transition ${
+                            isClosed
+                              ? "bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]"
+                              : isScheduled
+                                ? "bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]"
+                                : "bg-[#ECFDF5] text-[#15803D] hover:bg-[#D1FAE5]"
+                          }`}
+                        >
+                          {isScheduled ? (
+                            <>
+                              <Clock className="h-3 w-3" />
+                              <span>Chưa mở</span>
+                              <ChevronDown className="h-3 w-3 opacity-75" />
+                            </>
+                          ) : isClosed ? (
+                            <>
+                              <Lock className="h-3 w-3" />
+                              <span>Kết thúc</span>
+                              <ChevronDown className="h-3 w-3 opacity-75" />
+                            </>
+                          ) : (
+                            <>
+                              <Unlock className="h-3 w-3" />
+                              <span>Đang mở</span>
+                              <ChevronDown className="h-3 w-3 opacity-75" />
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <div className="mt-2">
+                        <span
+                          className={`block text-xs font-semibold tabular-nums ${
+                            isClosed ? "text-[#64748B]" : "text-[#0F172A]"
+                          }`}
+                        >
+                          Đã nộp {submittedCount}/{totalStudents}
+                        </span>
+                        {(unseenByExam[item.id] ?? []).length > 0 ? (
+                          <span className="mt-1 inline-flex rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-bold text-[#2563EB]">
+                            Mới nộp {(unseenByExam[item.id] ?? []).length}
+                          </span>
+                        ) : null}
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#F1F5F9]">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${submitPercent}%`,
+                              backgroundColor: isFullSubmitted
+                                ? "#15803D"
+                                : submittedCount > 0
+                                  ? "#2563EB"
+                                  : "transparent",
+                            }}
+                          />
+                        </div>
+                      </div>
+                      <p
+                        className="mt-2 text-xs text-[#64748B]"
+                        title={pendingCount > 0 ? `${pendingCount} bài tự luận chờ chấm` : undefined}
+                      >
+                        ĐTB{" "}
+                        <span
+                          className={`font-heading text-sm font-bold tabular-nums ${
+                            avgScore == null
+                              ? "text-[#94A3B8]"
+                              : isClosed
+                                ? "text-[#64748B]"
+                                : "text-[#0F172A]"
+                          }`}
+                        >
+                          {avgScore != null ? formatScore(avgScore) : "—"}
+                        </span>
+                      </p>
+                      <p className={`mt-2 text-xs tabular-nums ${item.openAt ? "font-medium text-[#334155]" : "text-[#94A3B8]"}`}>
+                        Mở: {item.openAt ? formatScheduleLabel(item.openAt) : "—"}
+                      </p>
+                      <p className={`mt-0.5 text-xs tabular-nums ${item.closeAt ? "font-medium text-[#334155]" : "text-[#94A3B8]"}`}>
+                        Đóng: {item.closeAt ? formatScheduleLabel(item.closeAt) : "—"}
+                      </p>
+                      <div className="mt-3 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void copyLinkFor(item);
+                          }}
+                          className={`inline-flex h-10 flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                            isCopied
+                              ? "border-[#86EFAC] bg-[#ECFDF5] text-[#15803D]"
+                              : isClosed
+                                ? "border-[#E2E8F0] bg-[#F8FAFC] text-[#94A3B8] hover:border-[#CBD5E1] hover:text-[#475569]"
+                                : "border-[#CBD5E1] bg-white text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]"
+                          }`}
+                        >
+                          {isCopied ? (
+                            <Check className="h-3.5 w-3.5 text-[#15803D]" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          <span>{isCopied ? "Đã copy" : "Copy link"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Thao tác khác"
+                          aria-expanded={isMenuOpen}
+                          data-exam-menu-trigger="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleRowMenu(item.id, e.currentTarget);
+                          }}
+                          className={`grid h-10 w-10 shrink-0 cursor-pointer place-items-center rounded-lg border transition ${
+                            isMenuOpen
+                              ? "border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]"
+                              : "border-[#E2E8F0] bg-white text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]"
+                          }`}
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </Fragment>
+                );
+              })}
+            </div>
+
+            <div className="hidden overflow-x-auto rounded-xl border border-[#E2E8F0] md:block">
               <table className="w-full min-w-[860px] border-collapse text-left text-xs lg:table-fixed">
                 <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]">
                   <tr className="h-10">
@@ -1880,6 +2193,11 @@ export function GradePanel({
                               >
                                 {submittedCount}/{totalStudents} HS
                               </span>
+                              {(unseenByExam[item.id] ?? []).length > 0 ? (
+                                <span className="mt-1 inline-flex rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-bold text-[#2563EB]">
+                                  Mới nộp {(unseenByExam[item.id] ?? []).length}
+                                </span>
+                              ) : null}
                               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#F1F5F9]">
                                 <div
                                   className="h-full rounded-full transition-all duration-300"
@@ -1975,6 +2293,7 @@ export function GradePanel({
                 </tbody>
               </table>
             </div>
+            </>
           )}
 
           {activeStatusExam ? (
@@ -2175,6 +2494,15 @@ export function GradePanel({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void pullSubmissions([exam.id])}
+              disabled={refreshingSubs}
+              className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 text-xs font-semibold text-[#334155] transition hover:border-[#2563EB] hover:text-[#2563EB] disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshingSubs ? "animate-spin" : ""}`} />
+              Làm mới
+            </button>
             {exam.examFileUrl ? (
               <button
                 type="button"
@@ -2247,7 +2575,148 @@ export function GradePanel({
             />
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
+          <div className="space-y-2.5 md:hidden">
+            {rows.length === 0 ? (
+              <div className="rounded-xl border border-[#E2E8F0] bg-white px-4 py-6 text-sm text-[#64748B]">
+                Lớp chưa có học sinh. Thêm học sinh ở Danh sách lớp.
+              </div>
+            ) : (
+              rows.map((row) => (
+                <div key={row.student.id} className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="min-w-0 font-semibold text-[#0F172A]">
+                      <button
+                        type="button"
+                        onClick={() => exam && markStudentSeen(exam.id, row.student.id)}
+                        className="break-words text-left"
+                      >
+                        {row.student.name}
+                      </button>
+                      {exam && isNewSubmission(exam.id, row.student.id) ? (
+                        <span className="ml-1.5 rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-semibold text-[#2563EB]">
+                          Mới nộp
+                        </span>
+                      ) : null}
+                      {exam && sentMarks.sent[`grade:${exam.id}:${row.student.id}`] ? (
+                        <span className="ml-1.5 rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-semibold text-[#15803D]">
+                          Đã gửi
+                        </span>
+                      ) : null}
+                    </p>
+                    {row.submitted && !row.essayPending && row.rank ? (
+                      <span
+                        className={`inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 text-xs font-bold tabular-nums ${
+                          row.rank === 1
+                            ? "bg-[#FEF3C7] text-[#B45309]"
+                            : row.rank <= 3
+                              ? "bg-[#EFF6FF] text-[#2563EB]"
+                              : "bg-[#F1F5F9] text-[#475569]"
+                        }`}
+                      >
+                        #{row.rank}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-[#94A3B8]">—</span>
+                    )}
+                  </div>
+                  {visibleParts.length > 0 ? (
+                    <div
+                      className={`mt-2 grid gap-2 ${
+                        visibleParts.length === 1
+                          ? "grid-cols-1"
+                          : visibleParts.length === 2
+                            ? "grid-cols-2"
+                            : "grid-cols-3"
+                      }`}
+                    >
+                      {visibleParts.map((part) => (
+                        <label key={part.key} className="min-w-0">
+                          <span className="mb-1 block text-[11px] text-[#64748B]">
+                            {part.key === "part1" ? "Phần I" : part.key === "part2" ? "Phần II" : "Phần III"}
+                            {Number.isFinite(part.max) ? ` / ${formatScore(part.max)}` : ""}
+                          </span>
+                          <PartField
+                            key={`${row.student.id}-${part.key}-${row.grade?.[part.key] ?? "empty"}`}
+                            value={row.grade?.[part.key] ?? null}
+                            max={part.max}
+                            onCommit={(value) => commitPart(row, part.key, value)}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  ) : null}
+                  {hasEssay ? (
+                    <div className="mt-2">
+                      {!row.submitted ? (
+                        <span className="text-xs text-[#94A3B8]">Tự luận —</span>
+                      ) : row.essayPending ? (
+                        <button
+                          type="button"
+                          onClick={() => setEssayDrawerStudentId(row.student.id)}
+                          className="inline-flex h-10 cursor-pointer items-center rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-2.5 text-xs font-bold text-[#B45309] transition hover:border-[#F59E0B] hover:bg-[#FEF3C7]"
+                        >
+                          Chờ chấm
+                        </button>
+                      ) : row.essayAiDraft ? (
+                        <button
+                          type="button"
+                          onClick={() => setEssayDrawerStudentId(row.student.id)}
+                          className="inline-flex h-10 cursor-pointer items-center gap-1 rounded-xl border border-[#A5F3FC] bg-[#ECFEFF] px-2.5 text-xs font-bold text-[#0E7490] tabular-nums transition hover:border-[#06B6D4]"
+                        >
+                          <Sparkles className="h-3 w-3 text-[#06B6D4]" />
+                          <span>{formatScore(row.essayScore ?? 0)}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setEssayDrawerStudentId(row.student.id)}
+                          className="inline-flex h-10 min-w-16 cursor-pointer items-center justify-center rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/60 px-2 text-sm font-bold text-[#1D4ED8] tabular-nums transition hover:border-[#2563EB]"
+                        >
+                          {formatScore(row.essayScore ?? 0)}
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
+                  <p className="mt-2 font-heading text-base font-bold tabular-nums">
+                    {row.submitted && !row.essayPending && row.totalScore !== null ? (
+                      row.essayAiDraft ? (
+                        <span
+                          className="inline-flex items-center gap-1.5 text-[#0E7490]"
+                          title="Tự luận mới là nháp AI, chưa tính vào hạng và phổ điểm"
+                        >
+                          {formatScore(row.totalScore)}
+                          <span className="rounded-md bg-[#ECFEFF] px-1.5 py-0.5 font-sans text-[10px] font-bold">
+                            Nháp
+                          </span>
+                        </span>
+                      ) : (
+                        formatScore(row.totalScore)
+                      )
+                    ) : row.essayPending ? (
+                      <span className="font-sans text-xs font-semibold text-[#B45309]">Chờ chấm</span>
+                    ) : (
+                      "—"
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={slipBlockReason(row) !== null}
+                    title={slipBlockReason(row) ?? undefined}
+                    onClick={() => {
+                      if (exam) markStudentSeen(exam.id, row.student.id);
+                      setSlipId(row.student.id);
+                    }}
+                    className="mt-3 inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1 rounded-xl border border-[#2563EB] px-2.5 text-xs font-semibold text-[#2563EB] transition hover:bg-[#EFF6FF] disabled:cursor-not-allowed disabled:border-[#E2E8F0] disabled:text-[#94A3B8] disabled:hover:bg-transparent"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    Phiếu báo điểm
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white md:block">
             <table className="w-full min-w-[680px] border-collapse text-left text-sm">
               <thead className="border-b border-[#E2E8F0] text-xs text-[#64748B]">
                 <tr className="h-10">
@@ -2304,7 +2773,18 @@ export function GradePanel({
 
                       <td className="px-3 py-2.5 font-medium">
                         <span className="inline-flex flex-wrap items-center gap-2">
-                          <span>{row.student.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => exam && markStudentSeen(exam.id, row.student.id)}
+                            className="text-left"
+                          >
+                            {row.student.name}
+                          </button>
+                          {exam && isNewSubmission(exam.id, row.student.id) ? (
+                            <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-semibold text-[#2563EB]">
+                              Mới nộp
+                            </span>
+                          ) : null}
                           {exam && sentMarks.sent[`grade:${exam.id}:${row.student.id}`] ? (
                             <span className="rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-semibold text-[#15803D]">
                               Đã gửi
@@ -2319,19 +2799,7 @@ export function GradePanel({
                             key={`${row.student.id}-${part.key}-${row.grade?.[part.key] ?? "empty"}`}
                             value={row.grade?.[part.key] ?? null}
                             max={part.max}
-                            onCommit={(value) =>
-                              onAttempt(
-                                withManual(
-                                  exam,
-                                  row.student,
-                                  row.attempt,
-                                  row.grade,
-                                  part.key,
-                                  value,
-                                  paper,
-                                ),
-                              )
-                            }
+                            onCommit={(value) => commitPart(row, part.key, value)}
                           />
                         </td>
                       ))}
@@ -2398,7 +2866,10 @@ export function GradePanel({
                           type="button"
                           disabled={slipBlockReason(row) !== null}
                           title={slipBlockReason(row) ?? undefined}
-                          onClick={() => setSlipId(row.student.id)}
+                          onClick={() => {
+                            if (exam) markStudentSeen(exam.id, row.student.id);
+                            setSlipId(row.student.id);
+                          }}
                           className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-xl border border-[#2563EB] px-2.5 text-xs font-semibold text-[#2563EB] transition hover:bg-[#EFF6FF] disabled:cursor-not-allowed disabled:border-[#E2E8F0] disabled:text-[#94A3B8] disabled:hover:bg-transparent"
                         >
                           <FileText className="h-3.5 w-3.5" />
@@ -3656,7 +4127,7 @@ function EssayGradingDrawer({
                             }));
                           }}
                           placeholder="0"
-                          className={`font-heading h-8 w-16 rounded-lg border bg-white px-2 text-center text-sm font-extrabold text-[#0F172A] tabular-nums outline-none ${
+                          className={`font-heading h-10 w-16 rounded-lg border bg-white px-2 text-center text-sm font-extrabold text-[#0F172A] tabular-nums outline-none md:h-8 ${
                             needsReview ? "border-[#F59E0B] bg-[#FFFBEB]/50" : "border-[#2563EB]"
                           }`}
                         />
@@ -3975,7 +4446,7 @@ function Time24Input({
   const hasValue = Boolean(hour || minute);
 
   return (
-    <div className="inline-flex h-9 items-center rounded-xl border border-[#E2E8F0] bg-white px-2 focus-within:border-[#2563EB]">
+    <div className="inline-flex h-10 items-center rounded-xl border border-[#E2E8F0] bg-white px-2 focus-within:border-[#2563EB] md:h-9">
       <input
         ref={hourInputRef}
         type="text"
@@ -4000,7 +4471,7 @@ function Time24Input({
             minuteInputRef.current?.select();
           }
         }}
-        className="w-7 bg-transparent text-center text-xs font-semibold text-[#0F172A] tabular-nums outline-none placeholder:text-[#94A3B8]"
+        className="w-8 bg-transparent text-center text-xs font-semibold text-[#0F172A] tabular-nums outline-none placeholder:text-[#94A3B8] md:w-7"
       />
       <span className="px-0.5 text-xs font-bold text-[#94A3B8]">:</span>
       <input
@@ -4026,7 +4497,7 @@ function Time24Input({
             hourInputRef.current?.focus();
           }
         }}
-        className="w-7 bg-transparent text-center text-xs font-semibold text-[#0F172A] tabular-nums outline-none placeholder:text-[#94A3B8]"
+        className="w-8 bg-transparent text-center text-xs font-semibold text-[#0F172A] tabular-nums outline-none placeholder:text-[#94A3B8] md:w-7"
       />
 
       {hasValue ? (
@@ -4181,7 +4652,7 @@ function DateViInput({
   }
 
   return (
-    <div className="relative inline-flex h-9 w-[142px] items-center rounded-xl border border-[#E2E8F0] bg-white px-2.5 focus-within:border-[#2563EB]">
+    <div className="relative inline-flex h-9 w-[158px] items-center rounded-xl border border-[#E2E8F0] bg-white px-2.5 focus-within:border-[#2563EB] md:w-[142px]">
       <input
         type="text"
         inputMode="numeric"
@@ -4281,7 +4752,7 @@ function QuestionPointInput({
         setText(formatScore(rounded));
         onChange(rounded);
       }}
-      className="h-8 w-16 rounded-lg border border-[#E2E8F0] bg-white px-2 text-center text-xs font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+      className="h-10 w-16 rounded-lg border border-[#E2E8F0] bg-white px-2 text-center text-xs font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB] md:h-8"
     />
   );
 }
@@ -4411,7 +4882,7 @@ function CountInput({
           commit();
         }
       }}
-      className="h-8 w-14 rounded-lg border border-[#E2E8F0] px-2 text-center font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB]"
+      className="h-10 w-14 rounded-lg border border-[#E2E8F0] px-2 text-center font-bold text-[#0F172A] tabular-nums outline-none focus:border-[#2563EB] md:h-8"
     />
   );
 }
@@ -4857,7 +5328,7 @@ function ExamModal({
     const nextExam: ExamExtended = {
       ...(initialExam ?? {}),
       id: targetId,
-      slug: draftSlug,
+      slug: initialExam?.slug ? examSlug(initialExam) : newExamSlug(trimmedTitle),
       classId,
       title: trimmedTitle,
       date: examDate || localISODate(),
@@ -5142,7 +5613,7 @@ function ExamModal({
                   value={part1QuickText}
                   onChange={(e) => setPart1QuickText(e.target.value)}
                   placeholder="Dán chuỗi đáp án, vd: ABCDABDC"
-                  className="h-8 min-w-[200px] flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold tracking-wider text-[#0F172A] uppercase outline-none focus:border-[#2563EB]"
+                  className="h-10 min-w-[200px] flex-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold tracking-wider text-[#0F172A] uppercase outline-none focus:border-[#2563EB] md:h-8"
                 />
                 <button
                   type="button"
@@ -5423,7 +5894,7 @@ function ExamModal({
                                 }
                               }}
                               placeholder="vd: 1,5"
-                              className={`h-8 w-16 rounded-lg border bg-white px-2 text-center text-xs font-bold text-[#0F172A] tabular-nums outline-none ${
+                              className={`h-10 w-16 rounded-lg border bg-white px-2 text-center text-xs font-bold text-[#0F172A] tabular-nums outline-none md:h-8 ${
                                 isBadScore
                                   ? "border-[#DC2626]"
                                   : "border-[#E2E8F0] focus:border-[#2563EB]"

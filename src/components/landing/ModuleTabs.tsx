@@ -8,12 +8,12 @@ const GRADE_POINTS = [
   "Phần II — Đúng/Sai 4 ý, lũy tiến 0,1 / 0,25 / 0,5 / 1,0 điểm.",
   "Phần III — trả lời ngắn, nhận cả dấu phẩy và dấu chấm.",
   "Thống kê tỷ lệ câu sai của cả lớp.",
-  "Xuất phiếu báo điểm ảnh, copy một chạm gửi Zalo.",
+  "Xuất phiếu báo điểm ảnh, copy ảnh rồi gửi Zalo.",
 ];
 
 const CLASSROOM_POINTS = [
   "Quản lý ca học theo từng lớp.",
-  "Điểm danh 1 chạm ngay trên điện thoại.",
+  "Điểm danh ngay trên điện thoại.",
   "Điểm danh Có mặt hoặc Nghỉ. Buổi nghỉ không tính học phí.",
   "Xuất thiệp học phí VietQR đúng số tiền từng học sinh.",
 ];

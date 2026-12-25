@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { NextClassLogo } from "@/components/NextClassLogo";
 
-const UPDATED_AT = "17/12/2026";
+const UPDATED_AT = "24/12/2026";
 
 const linkClass = "font-medium text-[#2563EB] underline-offset-2 hover:underline";
 
@@ -58,10 +58,9 @@ export default function TermsPage() {
             <li>
               <strong>NextClass Plus:</strong> 3.500.000đ/năm đầu; gia hạn từ năm thứ 2 là
               1.500.000đ/năm. Không giới hạn số lớp và học sinh. Bao gồm xếp thời khóa biểu tuần
-              (T2–CN), điểm danh 4 trạng thái (có mặt, nghỉ có phép, nghỉ không phép, học bù), tự
-              trừ buổi nghỉ có phép, 3 chế độ thu học phí (thu sau theo buổi, thu trước theo tháng,
-              theo gói buổi), xuất phiếu học phí VietQR gửi Zalo và theo dõi tình trạng đóng tiền
-              từng kỳ.
+              (T2–CN), điểm danh Có mặt hoặc Nghỉ, buổi Nghỉ không tính học phí, 3 chế độ thu học
+              phí (thu sau theo buổi, thu trước theo tháng, theo gói buổi), xuất phiếu học phí
+              VietQR gửi Zalo và theo dõi tình trạng đóng tiền từng kỳ.
             </li>
             <li>
               <strong>NextClass Pro:</strong> 5.500.000đ/năm đầu; gia hạn từ năm thứ 2 là

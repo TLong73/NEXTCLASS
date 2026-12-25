@@ -47,7 +47,7 @@ export function SiteHeader() {
             >
               Đăng ký ngay
             </Link>{" "}
-            để nhận 30 ngày dùng thử miễn phí trên lớp thật
+            để nhận 30 ngày dùng thử miễn phí
           </span>
         </p>
       </div>

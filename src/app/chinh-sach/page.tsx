@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { NextClassLogo } from "@/components/NextClassLogo";
 
-const UPDATED_AT = "17/12/2026";
+const UPDATED_AT = "24/12/2026";
 
 export const metadata: Metadata = {
   title: "Chính sách bảo mật | NextClass",
@@ -43,7 +43,7 @@ export default function PrivacyPage() {
             <li>
               <strong>Lớp học:</strong> tên lớp, lịch học trong tuần (T2–CN), đơn giá mỗi buổi,
               hình thức thu học phí (thu sau theo buổi học, thu trước theo tháng hoặc theo gói buổi),
-              số buổi mỗi gói và lịch sử điểm danh (có mặt, nghỉ có phép, nghỉ không phép, học bù).
+              số buổi mỗi gói và lịch sử điểm danh (Có mặt, Nghỉ).
             </li>
             <li>
               <strong>Học sinh:</strong> họ tên, số điện thoại phụ huynh, ghi chú riêng do thầy cô

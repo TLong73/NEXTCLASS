@@ -6,9 +6,9 @@ export function usePreviewScale(baseWidth: number) {
   const frameRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (typeof window === "undefined") return;
     const measure = () => {
-      if (typeof window === "undefined") return;
       if (window.innerWidth >= 768) {
         setScale(Math.min(1, (window.innerWidth - 340) / baseWidth));
       } else if (frameRef.current) {
