@@ -14,6 +14,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+
 import { NextClassLogo } from "@/components/NextClassLogo";
 import { CardExportActions } from "@/components/demo/CardExportActions";
 import { useSentMarks } from "@/components/demo/StudentPickList";
@@ -40,7 +41,15 @@ import {
   type TuitionQuote,
 } from "@/lib/billing";
 import { fileSlug, formatVnd, stripVietnamese, vietQrUrl } from "@/lib/format";
-import { BANKS, bankByBin } from "@/lib/banks";
+
+import {
+  BANKS,
+  bankByBin,
+  getCachedBanks,
+  setCachedBanks,
+  type BankOption,
+} from "@/lib/banks";
+
 import { MenuSelect } from "@/components/ui/MenuSelect";
 
 const VIETNAM_TZ = "Asia/Ho_Chi_Minh";
@@ -873,6 +882,13 @@ function Stat({
     </div>
   );
 }
+function toSearchText(input: string): string {
+  return input
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase();
+}
 
 function SettingsModal({
   room,
@@ -898,7 +914,6 @@ function SettingsModal({
     qrMode: QrDisplayMode;
   }) => void;
 }) {
-  const uploadRef = useRef<HTMLInputElement>(null);
   const initialFee = Number.isFinite(effectiveFee)
     ? Math.max(0, effectiveFee)
     : Number.isFinite(room.fee)
@@ -910,13 +925,8 @@ function SettingsModal({
   const [bankBin, setBankBin] = useState(setup.bankBin || "");
   const [account, setAccount] = useState((setup.bankAccount ?? "").replace(/\D/g, ""));
   const [accountName, setAccountName] = useState(setup.bankAccountName ?? "");
-  const [qr, setQr] = useState<string | null>(setup.customQrUrl ?? null);
-  const [qrMode, setQrMode] = useState<QrDisplayMode>(() => {
-    if (setup.qrMode === "hidden" || setup.qrMode === "upload" || setup.qrMode === "auto") {
-      return setup.qrMode;
-    }
-    return setup.customQrUrl ? "upload" : "auto";
-  });
+  const [banks, setBanks] = useState<BankOption[]>(() => getCachedBanks() ?? BANKS);
+  const [loadingBanks, setLoadingBanks] = useState(() => !getCachedBanks()?.length);
   const [error, setError] = useState("");
   const backdropDownRef = useRef(false);
   const initialRef = useRef({
@@ -926,12 +936,6 @@ function SettingsModal({
     bankBin: setup.bankBin || "",
     account: (setup.bankAccount ?? "").replace(/\D/g, ""),
     accountName: setup.bankAccountName ?? "",
-    qr: setup.customQrUrl ?? null,
-    qrMode: (setup.qrMode === "hidden" || setup.qrMode === "upload" || setup.qrMode === "auto"
-      ? setup.qrMode
-      : setup.customQrUrl
-        ? "upload"
-        : "auto") as QrDisplayMode,
   });
 
   function isDirty() {
@@ -942,9 +946,7 @@ function SettingsModal({
       note !== initial.note ||
       bankBin !== initial.bankBin ||
       account !== initial.account ||
-      accountName !== initial.accountName ||
-      qr !== initial.qr ||
-      qrMode !== initial.qrMode
+      accountName !== initial.accountName
     );
   }
 
@@ -961,25 +963,57 @@ function SettingsModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  async function onFile(file: File | undefined) {
-    if (!file) return;
-    if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) {
-      setError("Vui lòng chọn ảnh PNG, JPEG hoặc WebP.");
-      return;
+  useEffect(() => {
+    if (getCachedBanks()?.length) return;
+    const controller = new AbortController();
+    fetch("/api/banks", { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { banks?: BankOption[] } | null) => {
+        if (controller.signal.aborted) return;
+        if (Array.isArray(payload?.banks) && payload.banks.length > 0) {
+          setCachedBanks(payload.banks);
+          setBanks(payload.banks);
+        }
+      })
+      .catch(() => {
+        // Giữ nguyên danh sách dự phòng BANKS nếu mạng lỗi
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingBanks(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const bankSelectOptions = useMemo(() => {
+    const list = banks.map((bank) => ({
+      value: bank.bin,
+      label: `${bank.code} · ${bank.name}`,
+      hint: "",
+      search: `${bank.code} ${bank.name} ${bank.fullName ?? ""} ${bank.bin} ${toSearchText(
+        `${bank.name} ${bank.fullName ?? ""}`,
+      )}`,
+    }));
+
+    if (bankBin && !banks.some((bank) => bank.bin === bankBin)) {
+      list.unshift({
+        value: bankBin,
+        label: `Mã ngân hàng · ${bankBin}`,
+        hint: "",
+        search: bankBin,
+      });
     }
-    if (file.size > 10 * 1024 * 1024) {
-      setError("Ảnh QR quá lớn (tối đa 10 MB).");
-      return;
-    }
-    try {
-      const normalized = await normalizeQrFile(file);
-      setQr(normalized);
-      setQrMode("upload");
-      setError("");
-    } catch {
-      setError("Không đọc được ảnh QR.");
-    }
-  }
+
+    return [
+      {
+        value: "",
+        label: "— Chọn ngân hàng —",
+        hint: "",
+        search: "chua chon khong",
+      },
+      ...list,
+    ];
+  }, [banks, bankBin]);
+
 
   return (
     <div
@@ -1010,12 +1044,12 @@ function SettingsModal({
             setError("Vui lòng chọn đúng ngân hàng tương ứng với số tài khoản.");
             return;
           }
-          if (cleanAccount.length > 0 && (cleanAccount.length < 6 || cleanAccount.length > 19)) {
-            setError("Số tài khoản hợp lệ gồm 6–19 chữ số.");
+          if (cleanBin.length > 0 && cleanAccount.length === 0) {
+            setError("Vui lòng nhập số tài khoản tương ứng với ngân hàng đã chọn.");
             return;
           }
-          if (qrMode === "upload" && !qr) {
-            setError("Bạn đang chọn dùng ảnh QR cá nhân nhưng chưa tải ảnh lên.");
+          if (cleanAccount.length > 0 && (cleanAccount.length < 6 || cleanAccount.length > 19)) {
+            setError("Số tài khoản hợp lệ gồm 6–19 chữ số.");
             return;
           }
           const parsedFee = feeText.trim() ? Number(feeText.replace(/\D/g, "")) : 0;
@@ -1026,8 +1060,9 @@ function SettingsModal({
             bankBin: cleanBin,
             bankAccount: cleanAccount,
             bankAccountName: accountName.replace(/\s+/g, " ").trim().toUpperCase(),
-            customQrUrl: qr,
-            qrMode,
+            // Giữ tương thích chữ ký hàm cha; luôn dùng VietQR theo ngân hàng + STK
+            customQrUrl: setup.customQrUrl ?? null,
+            qrMode: "auto",
           });
         }}
       >
@@ -1082,25 +1117,17 @@ function SettingsModal({
               <MenuSelect
                 ariaLabel="Ngân hàng VietQR"
                 searchable
-                searchPlaceholder="Tìm tên hoặc mã, ví dụ VCB, MB"
+                searchPlaceholder="Tìm tên hoặc mã, ví dụ VCB, MB, Agribank"
                 value={bankBin}
                 onChange={setBankBin}
-                options={[
-                  {
-                    value: "",
-                    label: "— Chọn ngân hàng —",
-                    hint: "",
-                    search: "chua chon khong",
-                  },
-                  ...BANKS.map((bank) => ({
-                    value: bank.bin,
-                    label: `${bank.code} · ${bank.name}`,
-                    hint: bank.bin,
-                    search: `${bank.code} ${bank.name} ${bank.bin}`,
-                  })),
-                ]}
+                options={bankSelectOptions}
               />
             </div>
+            {loadingBanks ? (
+              <span className="mt-1 block text-[11px] text-[#64748B]">
+                Đang cập nhật đủ danh sách ngân hàng...
+              </span>
+            ) : null}
           </label>
           <label className="text-xs font-medium text-[#475569]">
             Số tài khoản
@@ -1123,95 +1150,9 @@ function SettingsModal({
           />
         </label>
 
-        <div className="mt-3 rounded-xl border border-[#E2E8F0] p-3">
-          <p className="text-xs font-semibold text-[#334155]">Chế độ hiển thị mã QR trên phiếu</p>
-          <div className="mt-2 grid grid-cols-3 gap-1 rounded-lg bg-[#F1F5F9] p-1">
-            {(
-              [
-                ["auto", "VietQR tự động"],
-                ["upload", "QR cá nhân"],
-                ["hidden", "Ẩn mã QR"],
-              ] as const
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => {
-                  setQrMode(mode);
-                  setError("");
-                }}
-                className={`min-h-10 cursor-pointer rounded-md px-1.5 py-1 text-[11px] leading-tight font-semibold transition sm:min-h-9 sm:px-2 sm:text-xs ${
-                  qrMode === mode
-                    ? "bg-white text-[#2563EB] shadow-sm"
-                    : "text-[#475569] hover:text-[#0F172A]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <input
-            ref={uploadRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            className="hidden"
-            onChange={(event) => {
-              void onFile(event.target.files?.[0]);
-              event.target.value = "";
-            }}
-          />
-
-          {qrMode === "upload" ? (
-            <div className="mt-2.5">
-              <button
-                type="button"
-                onClick={() => uploadRef.current?.click()}
-                className="h-10 cursor-pointer rounded-xl border border-[#E2E8F0] px-3 text-xs font-semibold hover:border-[#2563EB] hover:text-[#2563EB]"
-              >
-                {qr ? "Đổi ảnh QR cá nhân" : "Tải ảnh QR"}
-              </button>
-              {qr ? (
-                <div className="mt-2 flex items-center gap-3">
-                  <img
-                    src={qr}
-                    alt="QR cá nhân"
-                    className="h-16 w-16 rounded-md border border-[#E2E8F0] object-contain"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQr(null);
-                      setQrMode("auto");
-                    }}
-                    className="min-h-10 cursor-pointer px-2 text-xs font-semibold text-[#B91C1C]"
-                  >
-                    Gỡ ảnh QR cá nhân
-                  </button>
-                </div>
-              ) : (
-                <p className="mt-1.5 text-xs text-[#64748B]">Chưa có ảnh QR cá nhân được tải lên.</p>
-              )}
-            </div>
-          ) : qrMode === "auto" ? (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-[#15803D]">
-                Đang dùng VietQR tự động theo số tiền từng học sinh.
-              </p>
-              <button
-                type="button"
-                onClick={() => uploadRef.current?.click()}
-                className="min-h-10 cursor-pointer text-xs font-semibold text-[#2563EB] hover:underline sm:min-h-0"
-              >
-                Hoặc tải ảnh QR riêng
-              </button>
-            </div>
-          ) : (
-            <p className="mt-2 text-xs text-[#64748B]">
-              Mã QR sẽ được ẩn khỏi phiếu; thông tin chuyển khoản vẫn hiển thị nếu đã nhập STK.
-            </p>
-          )}
-        </div>
+        <p className="mt-2 text-xs text-[#64748B]">
+          Mã VietQR sẽ hiển thị trên phiếu theo ngân hàng, số tài khoản và số tiền của từng học sinh.
+        </p>
 
         {error ? <p className="mt-2 text-sm text-[#B91C1C]">{error}</p> : null}
         <button
@@ -1224,6 +1165,7 @@ function SettingsModal({
     </div>
   );
 }
+
 
 // Chỉ lấy tên từ prop `teacher`, không quét DOM hay localStorage.
 function formatTeacherShortLabel(teacher: string): string {

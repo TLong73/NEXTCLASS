@@ -311,7 +311,7 @@ export function OnboardingCoach({
             aria-label="Tắt hướng dẫn"
             className="inline-flex h-10 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
           >
-            <span>Bỏ qua</span>
+            <span></span>
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
