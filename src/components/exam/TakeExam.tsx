@@ -1516,10 +1516,10 @@ const retryBlobsRef = useRef(new Map());
                     {Array.from({ length: Math.ceil(exam.part1.length / 10) }, (_, groupIndex) => {
                       const start = groupIndex * 10;
                       const items = exam.part1.slice(start, start + 10);
-                      const gridCols = "44px repeat(4, minmax(0, 1fr))";
+                      const gridCols = "36px repeat(4, minmax(0, 1fr))";
                       return (
                         <div key={`p1-group-${groupIndex}`} className="min-w-0 overflow-hidden rounded-xl border border-[#CBD5E1] bg-white">
-                          <div className="grid items-center border-b border-[#E2E8F0] bg-[#F8FAFC] px-2 py-2" style={{ gridTemplateColumns: gridCols }}>
+                          <div className="grid items-center border-b border-[#E2E8F0] bg-[#F8FAFC] px-1 py-2 sm:px-2" style={{ gridTemplateColumns: gridCols }}>
                             <span className="text-center text-xs font-bold text-[#64748B]">Câu</span>
                             {choices.map((choice) => (
                               <span key={choice} className="text-center text-sm font-extrabold text-[#0F172A]">
@@ -1535,7 +1535,7 @@ const retryBlobsRef = useRef(new Map());
                                 <div
                                   id={`p1-${index}`}
                                   key={question.id}
-                                  className={`grid min-w-0 items-center px-2 py-1 ${picked ? "bg-[#EFF6FF]/35" : "bg-white"}`}
+                                  className={`grid min-w-0 items-center px-1 py-1 sm:px-2 ${picked ? "bg-[#EFF6FF]/35" : "bg-white"}`}
                                   style={{ gridTemplateColumns: gridCols }}
                                 >
                                   <span className={`text-center text-sm font-bold tabular-nums ${picked ? "text-[#2563EB]" : "text-[#0F172A]"}`}>
@@ -1544,7 +1544,7 @@ const retryBlobsRef = useRef(new Map());
                                   {choices.map((choice) => {
                                     const on = picked === choice;
                                     return (
-                                      <div key={choice} className="flex justify-center">
+                                      <div key={choice} className="flex min-w-0 justify-center px-0.5">
                                         <button
                                           type="button"
                                           aria-label={`Câu ${index + 1} đáp án ${choice}`}
@@ -1560,7 +1560,7 @@ const retryBlobsRef = useRef(new Map());
                                               };
                                             })
                                           }
-                                          className={`block h-11 w-11 cursor-pointer rounded-full border-[1.5px] ${
+                                          className={`block aspect-square h-auto w-full max-h-11 max-w-11 cursor-pointer rounded-full border-[1.5px] ${
                                             on ? "border-[#2563EB] bg-[#2563EB]" : "border-[#94A3B8] bg-white"
                                           }`}
                                         />

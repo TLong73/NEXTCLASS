@@ -1,24 +1,28 @@
 import { NextResponse } from "next/server";
 import {
-  VN_OFFSET_MS,
   makeReceiptCode,
   normalizePlanTier,
+  parsePaidAtIso,
   parseVnDateEndIso,
+  parseVnDateStartIso,
+  toVnDateKey,
+  vnYearMonth,
   type BillingCycle,
   type PaymentMethod,
 } from "@/lib/admin/billing";
+import { fetchAllRows } from "@/lib/admin/fetch-all";
 import { mapPaymentRow } from "@/lib/admin/mappers";
+import { commitPlanPayment, rpcMissing } from "@/lib/admin/rpc";
+import { clipText, isUuid, NOTE_MAX, parseAmountVnd, TRANSFER_REF_MAX } from "@/lib/admin/validate";
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-function parseVnDateStartIso(dateKey: string): string | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const d = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0) - VN_OFFSET_MS);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+function fail(message: string, status: number) {
+  return NextResponse.json({ error: message }, { status });
+}
+
+function logServer(scope: string, error: { message?: string } | null | undefined) {
+  if (error?.message) console.error(scope, error.message);
 }
 
 export async function GET(request: Request) {
@@ -28,43 +32,73 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const year = searchParams.get("year");
   const month = searchParams.get("month");
-
   const admin = createAdminClient();
-  let query = admin
-    .from("admin_payment_records")
-    .select("*, tenants(name, phone)")
-    .order("paid_at", { ascending: false })
-    .limit(500);
 
-  if (year && /^\d{4}$/.test(year)) {
-    const y = Number(year);
-    if (month && /^(?:[1-9]|1[0-2])$/.test(month)) {
-      const m = Number(month);
-      const start = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0) - VN_OFFSET_MS).toISOString();
-      const end = new Date(Date.UTC(y, m, 1, 0, 0, 0) - VN_OFFSET_MS).toISOString();
-      query = query.gte("paid_at", start).lt("paid_at", end);
-    } else {
-      const start = new Date(Date.UTC(y, 0, 1, 0, 0, 0) - VN_OFFSET_MS).toISOString();
-      const end = new Date(Date.UTC(y + 1, 0, 1, 0, 0, 0) - VN_OFFSET_MS).toISOString();
-      query = query.gte("paid_at", start).lt("paid_at", end);
+  const listed = await fetchAllRows<Record<string, unknown>>((from, to) => {
+    let query = admin
+      .from("admin_payment_records")
+      .select("*, tenants(name, phone)")
+      .order("paid_at", { ascending: false })
+      .range(from, to);
+
+    if (year && /^\d{4}$/.test(year)) {
+      const y = Number(year);
+      if (month && /^(?:[1-9]|1[0-2])$/.test(month)) {
+        const m = Number(month);
+        const start = parseVnDateStartIso(`${y}-${String(m).padStart(2, "0")}-01`);
+        const nextMonth = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
+        const end = parseVnDateStartIso(nextMonth);
+        if (start && end) query = query.gte("paid_at", start).lt("paid_at", end);
+      } else {
+        const start = parseVnDateStartIso(`${y}-01-01`);
+        const end = parseVnDateStartIso(`${y + 1}-01-01`);
+        if (start && end) query = query.gte("paid_at", start).lt("paid_at", end);
+      }
     }
+    return query;
+  });
+
+  if (listed.error) {
+    logServer("admin payments list", listed.error);
+    return fail("Chưa đọc được danh sách phiếu.", 500);
   }
 
-  const { data, error } = await query;
-  if (error) {
-    const msg = error.message ?? "";
-    return NextResponse.json(
-      {
-        error: /permission denied|does not exist/i.test(msg)
-          ? "Chưa có bảng admin_payment_records hoặc chưa cấp quyền GRANT cho service_role."
-          : msg,
-      },
-      { status: 500 },
-    );
+  const payments = listed.rows.map((row) => mapPaymentRow(row));
+  const { yearMonth, year: vnYear } = vnYearMonth();
+  let monthRevenue = 0;
+  let yearRevenue = 0;
+  for (const pay of payments) {
+    if (pay.status !== "confirmed") continue;
+    const key = toVnDateKey(pay.paidAt);
+    if (key.startsWith(yearMonth)) monthRevenue += pay.amountVnd;
+    if (key.startsWith(vnYear)) yearRevenue += pay.amountVnd;
   }
 
-  const payments = (data ?? []).map((row) => mapPaymentRow(row as Record<string, unknown>));
-  return NextResponse.json({ payments });
+  const confirmedAll = await fetchAllRows<{ amount_vnd: number; paid_at: string; status: string }>(
+    (from, to) =>
+      admin
+        .from("admin_payment_records")
+        .select("amount_vnd, paid_at, status")
+        .eq("status", "confirmed")
+        .range(from, to),
+  );
+  if (!confirmedAll.error) {
+    monthRevenue = 0;
+    yearRevenue = 0;
+    for (const pay of confirmedAll.rows) {
+      const key = toVnDateKey(pay.paid_at);
+      if (key.startsWith(yearMonth)) monthRevenue += Number(pay.amount_vnd ?? 0);
+      if (key.startsWith(vnYear)) yearRevenue += Number(pay.amount_vnd ?? 0);
+    }
+  } else {
+    logServer("admin payments summary", confirmedAll.error);
+  }
+
+  return NextResponse.json({
+    payments,
+    totalCount: payments.length,
+    summary: { monthRevenue, yearRevenue },
+  });
 }
 
 export async function POST(request: Request) {
@@ -85,11 +119,22 @@ export async function POST(request: Request) {
     note?: string;
     customerSnapshot?: { name?: string; email?: string; phone?: string; subject?: string };
     issuerSnapshot?: Record<string, unknown>;
+    idempotencyKey?: string;
+    clientRequestId?: string;
   };
 
-  if (!body.tenantId) {
-    return NextResponse.json({ error: "Vui lòng chọn giáo viên." }, { status: 400 });
+  if (!body.tenantId) return fail("Vui lòng chọn giáo viên.", 400);
+  if (!isUuid(body.tenantId)) return fail("Mã giáo viên không hợp lệ.", 400);
+
+  const parsedAmount = parseAmountVnd(body.amountVnd, { required: true });
+  if (!parsedAmount.ok || parsedAmount.amount === undefined) {
+    return fail(parsedAmount.ok ? "Nhập số tiền hợp lệ." : parsedAmount.error, 400);
   }
+
+  const noteClip = clipText(body.note, NOTE_MAX, "Ghi chú");
+  if (!noteClip.ok) return fail(noteClip.error, 400);
+  const transferClip = clipText(body.transferRef, TRANSFER_REF_MAX, "Mã chuyển khoản");
+  if (!transferClip.ok) return fail(transferClip.error, 400);
 
   const admin = createAdminClient();
   const { data: tenant, error: tErr } = await admin
@@ -99,7 +144,8 @@ export async function POST(request: Request) {
     .single();
 
   if (tErr || !tenant) {
-    return NextResponse.json({ error: "Không tìm thấy giáo viên." }, { status: 404 });
+    if (tErr) logServer("admin manual payment tenant", tErr);
+    return fail("Không tìm thấy giáo viên.", 404);
   }
 
   const tRow = tenant as Record<string, unknown>;
@@ -115,27 +161,27 @@ export async function POST(request: Request) {
   }
 
   const now = new Date();
-  const paidDate = body.paidAt ? new Date(body.paidAt) : now;
-  const paidAtIso = Number.isNaN(paidDate.getTime()) ? now.toISOString() : paidDate.toISOString();
-  const amount =
-    typeof body.amountVnd === "number" && Number.isFinite(body.amountVnd)
-      ? Math.round(body.amountVnd)
-      : 0;
+  const paidAtIso = parsePaidAtIso(body.paidAt, now);
+  if (!paidAtIso) return fail("Ngày thu không hợp lệ.", 400);
 
-  const periodStartIso = body.periodStart
-    ? parseVnDateStartIso(body.periodStart) ??
-      (Number.isNaN(new Date(body.periodStart).getTime())
-        ? null
-        : new Date(body.periodStart).toISOString())
-    : null;
-  const periodEndIso = body.periodEnd
-    ? parseVnDateEndIso(body.periodEnd) ??
-      (Number.isNaN(new Date(body.periodEnd).getTime())
-        ? null
-        : new Date(body.periodEnd).toISOString())
-    : null;
+  const amount = parsedAmount.amount;
 
-  const baseInsert = {
+  let periodStartIso: string | null = null;
+  if (body.periodStart) {
+    periodStartIso =
+      parseVnDateStartIso(body.periodStart) ??
+      (Number.isNaN(new Date(body.periodStart).getTime()) ? null : new Date(body.periodStart).toISOString());
+    if (!periodStartIso) return fail("Ngày bắt đầu kỳ không hợp lệ.", 400);
+  }
+  let periodEndIso: string | null = null;
+  if (body.periodEnd) {
+    periodEndIso =
+      parseVnDateEndIso(body.periodEnd) ??
+      (Number.isNaN(new Date(body.periodEnd).getTime()) ? null : new Date(body.periodEnd).toISOString());
+    if (!periodEndIso) return fail("Ngày hết kỳ không hợp lệ.", 400);
+  }
+
+  const payment = {
     receipt_code: makeReceiptCode(now),
     tenant_id: String(tRow.id),
     action: amount < 0 ? "refund" : "manual_payment",
@@ -143,13 +189,13 @@ export async function POST(request: Request) {
     billing_cycle: body.billingCycle ?? "first_year",
     amount_vnd: amount,
     payment_method: body.paymentMethod ?? "bank_transfer",
-    transfer_ref: body.transferRef?.trim() || null,
+    transfer_ref: transferClip.text || null,
     status: "confirmed",
     paid_at: paidAtIso,
     period_start: periodStartIso,
     period_end: periodEndIso,
     months: typeof body.months === "number" ? body.months : null,
-    note: body.note?.trim() || null,
+    note: noteClip.text || null,
     customer_snapshot: {
       name: body.customerSnapshot?.name?.trim() || String(tRow.name ?? ""),
       email: body.customerSnapshot?.email?.trim() || email,
@@ -160,45 +206,46 @@ export async function POST(request: Request) {
     created_by_email: gate.email,
   };
 
-  let inserted: Record<string, unknown> | null = null;
-  let lastErr: { code?: string; message?: string } | null = null;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const payload =
-      attempt === 0 ? baseInsert : { ...baseInsert, receipt_code: makeReceiptCode(new Date()) };
-    const { data, error } = await admin
-      .from("admin_payment_records")
-      .insert(payload)
-      .select("*, tenants(name, phone)")
-      .single();
-    if (!error && data) {
-      inserted = data as Record<string, unknown>;
-      lastErr = null;
-      break;
-    }
-    lastErr = error;
-    if (error?.code !== "23505") break;
+  const sinceIso = new Date(now.getTime() - 8000).toISOString();
+  const { data: recent, error: recentErr } = await admin
+    .from("admin_payment_records")
+    .select("id, amount_vnd, action, paid_at")
+    .eq("tenant_id", String(tRow.id))
+    .gte("created_at", sinceIso)
+    .limit(10);
+  if (recentErr) {
+    logServer("admin manual duplicate", recentErr);
+    return fail("Chưa kiểm tra được phiếu vừa tạo.", 500);
   }
+  const dup = (recent ?? []).find(
+    (item) =>
+      String(item.action) === payment.action &&
+      Number(item.amount_vnd) === payment.amount_vnd &&
+      String(item.paid_at) === payment.paid_at,
+  );
+  if (dup) return fail("Phiếu này vừa được ghi. Không tạo thêm phiếu trùng.", 409);
 
-  if (lastErr || !inserted) {
-    return NextResponse.json(
-      { error: lastErr?.message || "Chưa tạo được phiếu thu." },
-      { status: 500 },
+  const rpc = await commitPlanPayment(admin, {
+    tenantId: String(tRow.id),
+    actorEmail: gate.email,
+    action: "manual_payment",
+    summary: `Ghi nhận phiếu ${payment.receipt_code}: ${amount.toLocaleString("vi-VN")}đ`,
+    tenantPatch: {},
+    payment,
+    beforeState: {},
+    afterState: { receipt_code: payment.receipt_code, amount_vnd: amount },
+    note: payment.note,
+  });
+
+  if (rpc.error || !rpc.data?.payment) {
+    logServer("admin manual payment rpc", rpc.error);
+    return fail(
+      rpc.error && rpcMissing(rpc.error.message)
+        ? "Chưa chạy migration RPC admin. Chạy file SQL đợt 1 rồi thử lại."
+        : "Chưa tạo được phiếu thu.",
+      500,
     );
   }
 
-  const receiptCode = String(inserted.receipt_code ?? baseInsert.receipt_code);
-  const { error: auditErr } = await admin.from("admin_audit_logs").insert({
-    tenant_id: String(tRow.id),
-    actor_email: gate.email,
-    action: "manual_payment",
-    summary: `Ghi nhận phiếu ${receiptCode}: ${amount.toLocaleString("vi-VN")}đ`,
-    before_state: {},
-    after_state: { receipt_code: receiptCode, amount_vnd: amount },
-    note: baseInsert.note,
-  });
-  if (auditErr) {
-    console.error("admin_audit_logs insert failed:", auditErr.message);
-  }
-
-  return NextResponse.json({ payment: mapPaymentRow(inserted) });
+  return NextResponse.json({ payment: mapPaymentRow(rpc.data.payment as Record<string, unknown>) });
 }

@@ -246,6 +246,9 @@ export async function DELETE(_request: Request, { params }: Params) {
     if (exam.error) return json({ error: "unavailable" }, 500);
     if (!exam.data?.[0]) return json({ error: "not_found" }, 404);
 
+    const cleaned = await deleteStudentEssayFiles(examId, studentId);
+    if (!cleaned.ok) return json({ error: "unavailable" }, 500);
+
     const deleted = await supabase
       .from("exam_submissions")
       .delete()
@@ -256,8 +259,6 @@ export async function DELETE(_request: Request, { params }: Params) {
     if (!deleted.data || deleted.data.length === 0) {
       return json({ error: "not_found" }, 404);
     }
-
-    await deleteStudentEssayFiles(examId, studentId);
 
     return json({ ok: true });
   } catch {

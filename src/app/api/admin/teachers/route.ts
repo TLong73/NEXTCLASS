@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import type { AdminTeacherRow } from "@/lib/admin/billing";
+import { normalizePlanTier, suggestPlusToProAmount, type AdminTeacherRow } from "@/lib/admin/billing";
+import { fetchAllRows } from "@/lib/admin/fetch-all";
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { listTeachers } from "@/lib/auth/tenant-rows";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -12,16 +13,26 @@ export async function GET() {
     const admin = createAdminClient();
     const baseTeachers = await listTeachers(admin);
 
-    const [{ data: extraRows, error: extraErr }, { data: payRows, error: payErr }] =
-      await Promise.all([
-        admin
-          .from("tenants")
-          .select("id, is_suspended, suspended_reason, admin_note, created_at"),
+    const [{ data: extraRows, error: extraErr }, payListed] = await Promise.all([
+      admin.from("tenants").select("id, is_suspended, suspended_reason, admin_note, created_at"),
+      fetchAllRows<{
+        tenant_id: string;
+        amount_vnd: number;
+        paid_at: string;
+        status: string;
+        plan_tier: string;
+        billing_cycle: string;
+      }>((from, to) =>
         admin
           .from("admin_payment_records")
-          .select("tenant_id, amount_vnd, paid_at, status")
-          .eq("status", "confirmed"),
-      ]);
+          .select("tenant_id, amount_vnd, paid_at, status, plan_tier, billing_cycle")
+          .eq("status", "confirmed")
+          .order("paid_at", { ascending: false })
+          .range(from, to),
+      ),
+    ]);
+    const payRows = payListed.rows;
+    const payErr = payListed.error;
 
     const extraById = new Map<
       string,
@@ -47,6 +58,7 @@ export async function GET() {
       string,
       { total: number; count: number; lastPaidAt: string | null }
     >();
+    const latestPlusCycle = new Map<string, string>();
     if (!payErr && payRows) {
       for (const pay of payRows) {
         const tid = String(pay.tenant_id);
@@ -58,6 +70,9 @@ export async function GET() {
           lastPaidAt:
             !prev.lastPaidAt || (paidAt && paidAt > prev.lastPaidAt) ? paidAt : prev.lastPaidAt,
         });
+        if (!latestPlusCycle.has(tid) && normalizePlanTier(String(pay.plan_tier ?? "")) === "plus_yearly") {
+          latestPlusCycle.set(tid, String(pay.billing_cycle ?? ""));
+        }
       }
     }
 
@@ -73,6 +88,11 @@ export async function GET() {
         totalPaidVnd: paid?.total ?? 0,
         paymentCount: paid?.count ?? 0,
         lastPaidAt: paid?.lastPaidAt ?? null,
+        plusUpgradeKeepVnd: suggestPlusToProAmount({
+          keepExpiry: true,
+          latestPlusCycle: latestPlusCycle.get(item.id) ?? null,
+        }),
+        plusUpgradeNewYearVnd: suggestPlusToProAmount({ keepExpiry: false, latestPlusCycle: null }),
       };
     });
 
@@ -83,6 +103,7 @@ export async function GET() {
 
     return NextResponse.json({ teachers, ...(warning ? { warning } : {}) });
   } catch (error) {
+    console.error("admin teachers list", error instanceof Error ? error.message : "unknown");
     const message = error instanceof Error ? error.message : "";
     const denied = /permission denied/i.test(message);
     return NextResponse.json(

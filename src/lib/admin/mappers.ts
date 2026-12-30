@@ -23,9 +23,9 @@ export function mapPaymentRow(row: Record<string, unknown>): PaymentRecord {
     months: typeof row.months === "number" ? row.months : null,
     note: row.note ? String(row.note) : null,
     customerSnapshot: {
-      name: rawCustomer?.name ?? tenantRel?.name ?? "",
+      name: rawCustomer?.name ?? "",
       email: rawCustomer?.email ?? "",
-      phone: rawCustomer?.phone ?? tenantRel?.phone ?? "",
+      phone: rawCustomer?.phone ?? "",
       subject: rawCustomer?.subject ?? "",
     },
     issuerSnapshot: (row.issuer_snapshot as PaymentRecord["issuerSnapshot"]) ?? {},

@@ -42,6 +42,8 @@ export type WorkspaceProfile = {
   teacherName: string;
   subject: string;
   trialStartedAt?: string;
+  trialEndsAt?: string;
+  subscriptionEndsAt?: string;
   planTier?: PlanTier;
   honorific?: Honorific;
   email?: string;
@@ -107,10 +109,25 @@ export function hasYearPlan(profile: WorkspaceProfile | null) {
 }
 
 export function canUseGrade(profile: WorkspaceProfile | null, now = Date.now()) {
-  const tier = profile?.planTier;
+   const tier = profile?.planTier;
   if (tier === "pro" || tier === "pro_yearly") return true;
   if (tier === "plus" || tier === "plus_yearly") return false;
   return trialDaysLeft(profile, now) > 0;
+}
+
+export function canMutateWorkspace(profile: WorkspaceProfile | null, now = Date.now()) {
+  if (!profile) return true;
+  const trialEndsAt =
+    profile.trialEndsAt ||
+    (profile.trialStartedAt
+      ? new Date(new Date(profile.trialStartedAt).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString()
+      : null);
+  const paid = profile.planTier === "plus" || profile.planTier === "plus_yearly" || profile.planTier === "pro" || profile.planTier === "pro_yearly";
+  const endIso = paid ? profile.subscriptionEndsAt || trialEndsAt : trialEndsAt;
+  if (!endIso) return false;
+  const end = new Date(endIso).getTime();
+  if (Number.isNaN(end)) return false;
+  return end > now;
 }
 
 export type PaymentStatus = "unsent" | "sent" | "paid";
@@ -550,6 +567,8 @@ function normalizeProfile(profile?: WorkspaceProfile | null): WorkspaceProfile |
     teacherName,
     subject: profile?.subject?.trim() || "Toán",
     trialStartedAt,
+    trialEndsAt: profile?.trialEndsAt,
+    subscriptionEndsAt: profile?.subscriptionEndsAt,
     planTier,
     honorific,
     email: profile?.email,
@@ -712,7 +731,7 @@ export function useClassRoom() {
     };
   }, []);
 
-  function update(recipe: (current: RoomState) => RoomState, options?: SaveOptions): boolean {
+  function update(recipe: (current: RoomState) => RoomState, options?: SaveOptions & { allowExpired?: boolean }): boolean {
     const previous = stateRef.current;
     const next = recipe(previous);
     if (next === previous) return true;
@@ -739,6 +758,8 @@ export function useClassRoom() {
             teacherName,
             subject: profile.subject?.trim() || current.profile?.subject || "Toán",
             trialStartedAt: profile.trialStartedAt ?? current.profile?.trialStartedAt ?? new Date().toISOString(),
+            trialEndsAt: profile.trialEndsAt ?? current.profile?.trialEndsAt,
+            subscriptionEndsAt: profile.subscriptionEndsAt ?? current.profile?.subscriptionEndsAt,
             planTier: profile.planTier ?? current.profile?.planTier ?? "trial",
             honorific: profile.honorific ?? current.profile?.honorific ?? detectHonorific(teacherName) ?? undefined,
             email: profile.email ?? current.profile?.email,
@@ -746,7 +767,7 @@ export function useClassRoom() {
             avatarUrl: profile.avatarUrl ?? current.profile?.avatarUrl,
           },
         };
-      });
+      }, { allowExpired: true });
     },
     dismissGuide(id: string) {
       update((current) => ({
@@ -754,7 +775,7 @@ export function useClassRoom() {
         dismissedGuides: current.dismissedGuides.includes(id)
           ? current.dismissedGuides
           : [...current.dismissedGuides, id],
-      }));
+      }), { allowExpired: true });
     },
     saveClass(room: ClassRoom) {
       const normalized = normalizeClass(room);
@@ -1262,8 +1283,7 @@ function sleep(ms: number) {
 /** Đẩy ngay lớp, học sinh và đề lên Supabase. Dùng khi Copy link. */
 export async function flushWorkspaceToServer(): Promise<boolean> {
   if (typeof window === "undefined") return false;
-  const state = loadRoom();
-  queuedState = state;
+  queuedState = loadRoom();
   if (syncTimer !== null) {
     window.clearTimeout(syncTimer);
     syncTimer = null;
@@ -1272,7 +1292,9 @@ export async function flushWorkspaceToServer(): Promise<boolean> {
   while (syncInFlight && Date.now() - started < 8000) {
     await sleep(40);
   }
-  return syncSupabase(state);
+  const latest = loadRoom();
+  queuedState = latest;
+  return syncSupabase(latest);
 }
 
 function toTimestamptz(value?: string): string | null {
@@ -1280,6 +1302,24 @@ function toTimestamptz(value?: string): string | null {
   const parsed = new Date(value);
   if (!Number.isFinite(parsed.getTime())) return null;
   return parsed.toISOString();
+}
+
+/** is_open trên máy chủ: chỉ false khi thầy cô đóng đề. Đề hẹn giờ vẫn true để open_at tự mở. */
+export function examServerIsOpen(exam: {
+  accepting?: boolean;
+  statusChoice?: "scheduled" | "open" | "closed";
+  openAt?: string;
+}): boolean {
+  if (exam.statusChoice === "closed") return false;
+  if (exam.statusChoice === "open" || exam.statusChoice === "scheduled") return true;
+  if (exam.accepting === false) {
+    if (exam.openAt) {
+      const openMs = new Date(exam.openAt).getTime();
+      if (Number.isFinite(openMs) && openMs > Date.now()) return true;
+    }
+    return false;
+  }
+  return true;
 }
 
 async function pushWorkspace(
@@ -1466,7 +1506,7 @@ async function syncWorkspaceTables(
         part1: exam.part1,
         part2: exam.part2,
         part3: exam.part3,
-        is_open: exam.accepting !== false,
+        is_open: examServerIsOpen(exam),
         reveal_answers: exam.reveal === true,
         exam_file_url: exam.examFileUrl || null,
         exam_file_name: exam.examFileName || null,

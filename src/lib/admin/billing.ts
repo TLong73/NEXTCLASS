@@ -62,6 +62,8 @@ export interface AdminTeacherRow {
   paymentCount?: number;
   lastPaidAt?: string | null;
   createdAt?: string | null;
+  plusUpgradeKeepVnd?: number | null;
+  plusUpgradeNewYearVnd?: number | null;
 }
 
 export interface IssuerInfo {
@@ -217,7 +219,14 @@ export function formatVnDateTime(input: string | Date | null | undefined): strin
   const d = typeof input === "string" ? new Date(input) : input;
   if (Number.isNaN(d.getTime())) return "—";
   const { year, month, day, hour, minute } = toVnParts(d);
-  return `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}/${year} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  const dayText = `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}/${year}`;
+  if (hour === 0 && minute === 0) return dayText;
+  return `${dayText} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+export function vnYearMonth(now: Date = new Date()): { year: string; month: string; yearMonth: string } {
+  const key = toVnDateKey(now);
+  return { year: key.slice(0, 4), month: key.slice(5, 7), yearMonth: key.slice(0, 7) };
 }
 
 function vnDayIndex(d: Date): number {
@@ -367,15 +376,73 @@ export function addMonthsVn(base: Date, months: number): Date {
   return new Date(Date.UTC(targetYear, targetMonth, clampedDay, 23, 59, 59, 999) - VN_OFFSET_MS);
 }
 
-export function parseVnDateEndIso(dateKey: string): string | null {
+export function parseVnYmd(dateKey: string): { year: number; month: number; day: number } | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  const d = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999) - VN_OFFSET_MS);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+export function parseVnDateStartIso(dateKey: string): string | null {
+  const ymd = parseVnYmd(dateKey);
+  if (!ymd) return null;
+  return new Date(Date.UTC(ymd.year, ymd.month - 1, ymd.day, 0, 0, 0, 0) - VN_OFFSET_MS).toISOString();
+}
+
+export function parseVnDateEndIso(dateKey: string): string | null {
+  const ymd = parseVnYmd(dateKey);
+  if (!ymd) return null;
+  return new Date(Date.UTC(ymd.year, ymd.month - 1, ymd.day, 23, 59, 59, 999) - VN_OFFSET_MS).toISOString();
+}
+
+export function parsePaidAtIso(raw: string | undefined, fallback: Date): string | null {
+  if (!raw || !raw.trim()) return fallback.toISOString();
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    if (!parseVnYmd(trimmed)) return null;
+    if (trimmed === toVnDateKey(fallback)) return fallback.toISOString();
+    return parseVnDateStartIso(trimmed);
+  }
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+function ymdKey(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function addCalendarDaysYmd(
+  year: number,
+  month: number,
+  day: number,
+  days: number,
+): { year: number; month: number; day: number } {
+  const utc = new Date(Date.UTC(year, month - 1, day + days));
+  return { year: utc.getUTCFullYear(), month: utc.getUTCMonth() + 1, day: utc.getUTCDate() };
+}
+
+function addCalendarMonthsYmd(
+  year: number,
+  month: number,
+  day: number,
+  months: number,
+): { year: number; month: number; day: number } {
+  const totalMonths = month - 1 + months;
+  const targetYear = year + Math.floor(totalMonths / 12);
+  const targetMonthIndex = ((totalMonths % 12) + 12) % 12;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonthIndex + 1, 0)).getUTCDate();
+  return { year: targetYear, month: targetMonthIndex + 1, day: Math.min(day, maxDay) };
 }
 
 export function computeNextPeriod(opts: {
@@ -395,12 +462,34 @@ export function computeNextPeriod(opts: {
     !Number.isNaN(currentEnd.getTime()) &&
     currentEnd.getTime() > now.getTime();
 
-  const startBase = canStack && currentEnd ? currentEnd : now;
-  const endDate = addMonthsVn(startBase, Math.max(1, Math.round(opts.months)));
+  const months = Math.max(1, Math.round(opts.months));
+  let startYmd = parseVnYmd(toVnDateKey(now));
+  if (canStack && currentEnd) {
+    const endYmd = parseVnYmd(toVnDateKey(currentEnd));
+    if (endYmd) startYmd = addCalendarDaysYmd(endYmd.year, endYmd.month, endYmd.day, 1);
+  }
+  if (!startYmd) {
+    const parts = toVnParts(now);
+    startYmd = { year: parts.year, month: parts.month, day: parts.day };
+  }
+
+  const anniversary = addCalendarMonthsYmd(startYmd.year, startYmd.month, startYmd.day, months);
+  const endYmd = addCalendarDaysYmd(anniversary.year, anniversary.month, anniversary.day, -1);
+  const periodStartIso = parseVnDateStartIso(ymdKey(startYmd.year, startYmd.month, startYmd.day));
+  const periodEndIso = parseVnDateEndIso(ymdKey(endYmd.year, endYmd.month, endYmd.day));
   return {
-    periodStartIso: startBase.toISOString(),
-    periodEndIso: endDate.toISOString(),
+    periodStartIso: periodStartIso ?? now.toISOString(),
+    periodEndIso: periodEndIso ?? now.toISOString(),
   };
+}
+
+export function suggestPlusToProAmount(opts: {
+  keepExpiry: boolean;
+  latestPlusCycle: string | null | undefined;
+}): number {
+  if (!opts.keepExpiry) return PLAN_PRICING.pro_yearly.first_year;
+  if (opts.latestPlusCycle === "renewal") return 700_000;
+  return 2_000_000;
 }
 
 // ---------- Đọc số tiền thành chữ tiếng Việt ----------
@@ -490,7 +579,13 @@ export function billingCycleLabel(cycle: BillingCycle | string): string {
 }
 
 function escapeCsvCell(value: string | number | null | undefined): string {
-  const text = String(value ?? "");
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  let text = String(value ?? "");
+  if (/^[=+\-@\t\r]/.test(text)) {
+    text = `'${text}`;
+  }
   if (/[",\n\r]/.test(text)) {
     return `"${text.replace(/"/g, '""')}"`;
   }
@@ -511,6 +606,7 @@ export function buildPaymentsCsv(records: PaymentRecord[]): string {
     "Từ ngày",
     "Đến ngày",
     "Số tiền (VNĐ)",
+    "Thực thu (VNĐ)",
     "Hình thức",
     "Mã tham chiếu CK",
     "Ghi chú",
@@ -519,8 +615,8 @@ export function buildPaymentsCsv(records: PaymentRecord[]): string {
     rec.receiptCode,
     formatVnDateTime(rec.paidAt),
     rec.status === "voided" ? "Đã hủy" : "Đã thu",
-    rec.customerSnapshot?.name || rec.teacherName || "",
-    rec.customerSnapshot?.phone || rec.teacherPhone || "",
+    rec.customerSnapshot?.name || "",
+    rec.customerSnapshot?.phone || "",
     rec.customerSnapshot?.email || "",
     planDisplayName(rec.planTier),
     billingCycleLabel(rec.billingCycle),
@@ -528,6 +624,7 @@ export function buildPaymentsCsv(records: PaymentRecord[]): string {
     formatVnDay(rec.periodStart),
     formatVnDay(rec.periodEnd),
     rec.amountVnd,
+    rec.status === "voided" ? 0 : rec.amountVnd,
     paymentMethodLabel(rec.paymentMethod),
     rec.transferRef ?? "",
     rec.note ?? "",

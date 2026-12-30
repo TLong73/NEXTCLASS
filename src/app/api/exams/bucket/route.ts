@@ -17,7 +17,10 @@ export async function POST() {
         fileSizeLimit: 10 * 1024 * 1024,
         allowedMimeTypes: ["application/pdf", "image/jpeg", "image/png", "image/webp"],
       });
-      if (created.error) return NextResponse.json({ error: created.error.message }, { status: 500 });
+      if (created.error) {
+        console.error("exam bucket create", created.error.message);
+        return NextResponse.json({ error: "Chưa tạo được kho file đề." }, { status: 500 });
+      }
     }
     return NextResponse.json({ ok: true });
   } catch {

@@ -7,11 +7,22 @@ export async function assertCanUseAi() {
 
   const { data: rows, error } = await supabase
     .from("tenants")
-    .select("plan_tier, trial_ends_at")
+    .select("plan_tier, trial_ends_at, subscription_ends_at")
     .eq("owner_id", data.user.id)
     .limit(1);
   if (error || !rows?.[0]) {
     return { ok: false as const, status: 403, error: "Chưa thấy gói của thầy cô." };
+  }
+
+  const { canMutateWorkspace, READ_ONLY_MESSAGE } = await import("@/lib/plan-access");
+  if (
+    !canMutateWorkspace({
+      planTier: rows[0].plan_tier ? String(rows[0].plan_tier) : "trial",
+      trialEndsAt: rows[0].trial_ends_at ? String(rows[0].trial_ends_at) : null,
+      subscriptionEndsAt: rows[0].subscription_ends_at ? String(rows[0].subscription_ends_at) : null,
+    })
+  ) {
+    return { ok: false as const, status: 403, error: READ_ONLY_MESSAGE };
   }
 
   const tier = String(rows[0].plan_tier ?? "");

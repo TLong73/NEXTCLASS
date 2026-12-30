@@ -174,7 +174,13 @@ export async function listStudentEssayFiles(examId: string, studentId: string) {
     .storage
     .from(ESSAY_BUCKET)
     .list(folder, { limit: 100 });
-  if (error) return { ok: false as const, names: [] as string[] };
+  if (error) {
+    const message = `${error.message ?? ""} ${error.name ?? ""}`.toLowerCase();
+    if (message.includes("not found") || message.includes("does not exist") || message.includes("bucket")) {
+      return { ok: true as const, names: [] as string[] };
+    }
+    return { ok: false as const, names: [] as string[] };
+  }
   const names = (data ?? [])
     .filter((item) => Boolean(item.name) && item.id !== null)
     .map((item) => item.name);

@@ -41,7 +41,14 @@ import { ScoreReportModal } from "@/components/demo/ScoreReportModal";
 import { useSentMarks } from "@/components/demo/StudentPickList";
 import type { DemoAttempt, ManualScore } from "@/data/mockDemoData";
 import { MenuSelect } from "@/components/ui/MenuSelect";
-import { examSlug, flushWorkspaceToServer, localISODate, type StoredExam, type StoredStudent } from "@/lib/classStore";
+import {
+  examServerIsOpen,
+  examSlug,
+  flushWorkspaceToServer,
+  localISODate,
+  type StoredExam,
+  type StoredStudent,
+} from "@/lib/classStore";
 import {
   deleteSubmissionForRetry,
   patchExamOpen,
@@ -270,6 +277,83 @@ function saveSubmissionsSafe(nextSubs: RawSubmission[]): { ok: boolean; error?: 
 function localStamp(date = new Date()) {
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function placeExamMenu(
+  rect: { top: number; bottom: number; right: number },
+  menuHeight: number,
+) {
+  const menuWidth = 176;
+  const maxLeft = Math.max(12, window.innerWidth - menuWidth - 12);
+  const left = Math.min(Math.max(12, rect.right - menuWidth), maxLeft);
+  const spaceBelow = window.innerHeight - rect.bottom;
+  const top =
+    spaceBelow < menuHeight + 12 && rect.top > menuHeight + 12
+      ? rect.top - menuHeight - 6
+      : Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - menuHeight - 12));
+  return { top, left };
+}
+
+function placeStatusMenu(rect: { top: number; bottom: number; left: number }) {
+  const menuWidth = 176;
+  const menuHeight = 132;
+  const maxLeft = Math.max(12, window.innerWidth - menuWidth - 12);
+  const left = Math.min(Math.max(12, rect.left), maxLeft);
+  const spaceBelow = window.innerHeight - rect.bottom;
+  const preferredTop =
+    spaceBelow < menuHeight + 12 && rect.top > menuHeight + 12
+      ? rect.top - menuHeight - 6
+      : rect.bottom + 6;
+  const top = Math.min(preferredTop, Math.max(12, window.innerHeight - menuHeight - 12));
+  return { top, left };
+}
+
+function InlineConfirm({
+  message,
+  confirmLabel,
+  onCancel,
+  onConfirm,
+}: {
+  message: string;
+  confirmLabel: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div
+      className="absolute inset-0 z-30 flex items-end justify-center bg-[#0F172A]/45 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
+      onClick={(event) => {
+        event.stopPropagation();
+        onCancel();
+      }}
+    >
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={message}
+        onClick={(event) => event.stopPropagation()}
+        className="w-full max-w-sm rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-lg"
+      >
+        <p className="text-sm font-semibold text-[#0F172A]">{message}</p>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="h-11 cursor-pointer rounded-xl border border-[#E2E8F0] bg-white text-sm font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="h-11 cursor-pointer rounded-xl bg-[#2563EB] text-sm font-semibold text-white hover:bg-[#1D4ED8]"
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function examPhase(
@@ -910,7 +994,7 @@ function PartField({
           committingRef.current = false;
         }
       }}
-      className="h-10 w-16 rounded-xl border border-[#E2E8F0] px-2 text-sm md:h-8"
+      className="h-10 w-16 rounded-xl border border-[#E2E8F0] px-2 text-base md:h-8 md:text-sm"
     />
   );
 }
@@ -970,10 +1054,13 @@ export function GradePanel({
   const studentsRef = useRef(students);
   const examsRef = useRef(exams);
   const onAttemptRef = useRef(onAttempt);
+  const onDeleteAttemptRef = useRef(onDeleteAttempt);
+  const teacherUserIdRef = useRef<string | null>(null);
   attemptsRef.current = attempts;
   studentsRef.current = students;
   examsRef.current = exams;
   onAttemptRef.current = onAttempt;
+  onDeleteAttemptRef.current = onDeleteAttempt;
 
   const [archiveQuery, setArchiveQuery] = useState("");
   const [archiveStatus, setArchiveStatus] = useState<"all" | ExamStatus>("all");
@@ -981,6 +1068,7 @@ export function GradePanel({
   const [statusMenuCoords, setStatusMenuCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [menuCoords, setMenuCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const [menuAnchor, setMenuAnchor] = useState<{ top: number; bottom: number; right: number } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletedExamIds, setDeletedExamIds] = useState<string[]>([]);
   const [statusToast, setStatusToast] = useState<StatusToastState | null>(null);
@@ -1055,15 +1143,17 @@ export function GradePanel({
     const { data } = await supabase.auth.getUser();
     const userId = data.user?.id;
     if (!userId) return;
+    teacherUserIdRef.current = userId;
 
     const targets = examsRef.current.filter((item) => !examIds || examIds.includes(item.id));
     if (targets.length === 0) return;
 
     setRefreshingSubs(true);
     let failed = false;
-    const seen = readSeenSubmissions();
+    const seen = readSeenSubmissions(userId);
     const nextUnseen: Record<string, string[]> = {};
     const nextIds: Record<string, string> = {};
+    const loadedExamIds = new Set<string>();
 
     for (const item of targets) {
       const loaded = await fetchExamSubmissions(workspaceExamId(userId, item.id));
@@ -1071,19 +1161,49 @@ export function GradePanel({
         if (loaded.status !== 404) failed = true;
         continue;
       }
+      loadedExamIds.add(item.id);
       const classStudents = studentsRef.current.filter((student) => student.classId === item.classId);
+      const serverStudentIds = new Set<string>();
+      for (const submission of loaded.submissions) {
+        const student = classStudents.find(
+          (entry) => workspaceStudentId(userId, item.classId, entry.id) === submission.studentId,
+        );
+        if (student) serverStudentIds.add(student.id);
+      }
+
+      const allSubs = loadSubmissions();
+      const localSubmittedIds = new Set(
+        allSubs.filter((row) => row.examId === item.id).map((row) => row.studentId),
+      );
+
+      for (const attempt of attemptsRef.current) {
+        if (attempt.examId !== item.id) continue;
+        if (serverStudentIds.has(attempt.studentId)) continue;
+        if (!localSubmittedIds.has(attempt.studentId)) continue;
+        onDeleteAttemptRef.current?.(item.id, attempt.studentId);
+      }
+
       const merged = attemptsToMerge({
         userId,
         exam: item,
         students: classStudents,
-        attempts: attemptsRef.current,
+        attempts: attemptsRef.current.filter((attempt) => {
+          if (attempt.examId !== item.id) return true;
+          if (serverStudentIds.has(attempt.studentId)) return true;
+          return !localSubmittedIds.has(attempt.studentId);
+        }),
         submissions: loaded.submissions,
       });
       for (const attempt of merged) onAttemptRef.current(attempt);
 
-      const allSubs = loadSubmissions();
       let subsChanged = false;
-      const nextSubs = [...allSubs];
+      const keptSubs = allSubs.filter((row) => {
+        if (row.examId !== item.id) return true;
+        if (serverStudentIds.has(row.studentId)) return true;
+        subsChanged = true;
+        return false;
+      });
+      const nextSubs = [...keptSubs];
       const unseen: string[] = [];
       for (const submission of loaded.submissions) {
         const student = classStudents.find(
@@ -1103,6 +1223,7 @@ export function GradePanel({
             stepFeedback: grade.stepFeedback ?? "",
           }),
         );
+        const essayOrZero = typeof submission.essayScore === "number" ? submission.essayScore : 0;
         if (idx < 0) {
           nextSubs.push({
             id: submission.id,
@@ -1112,7 +1233,7 @@ export function GradePanel({
             status: reviewed ? (submission.status as "reviewed" | "ai_graded") : "submitted",
             answers: [],
             questionGrades: reviewed ? grades : [],
-            totalScore: typeof submission.essayScore === "number" ? submission.essayScore : 0,
+            totalScore: essayOrZero,
             teacherComment: submission.comment || "",
           });
           subsChanged = true;
@@ -1121,8 +1242,7 @@ export function GradePanel({
             ...nextSubs[idx],
             status: submission.status === "ai_graded" ? "ai_graded" : "reviewed",
             questionGrades: grades.length > 0 ? grades : nextSubs[idx].questionGrades,
-            totalScore:
-              typeof submission.essayScore === "number" ? submission.essayScore : nextSubs[idx].totalScore,
+            totalScore: typeof submission.essayScore === "number" ? submission.essayScore : nextSubs[idx].totalScore,
             teacherComment: submission.comment || nextSubs[idx].teacherComment,
           };
           subsChanged = true;
@@ -1138,7 +1258,18 @@ export function GradePanel({
       nextUnseen[item.id] = unseen;
     }
 
-    setSubmissionIdByStudent((current) => ({ ...current, ...nextIds }));
+    setSubmissionIdByStudent((current) => {
+      const mergedIds = { ...current, ...nextIds };
+      for (const item of targets) {
+        if (!loadedExamIds.has(item.id)) continue;
+        for (const student of studentsRef.current) {
+          if (student.classId !== item.classId) continue;
+          const key = `${item.id}:${student.id}`;
+          if (!nextIds[key]) delete mergedIds[key];
+        }
+      }
+      return mergedIds;
+    });
     setUnseenByExam((current) => ({ ...current, ...nextUnseen }));
     setSubmitLoadNote(failed ? "Chưa tải được bài nộp." : "");
     setRefreshingSubs(false);
@@ -1167,7 +1298,7 @@ export function GradePanel({
   function markStudentSeen(localExamId: string, studentId: string) {
     const submissionId = submissionIdByStudent[`${localExamId}:${studentId}`];
     if (!submissionId) return;
-    markSubmissionsSeen([submissionId]);
+    markSubmissionsSeen([submissionId], teacherUserIdRef.current);
     setUnseenByExam((current) => ({
       ...current,
       [localExamId]: (current[localExamId] ?? []).filter((id) => id !== submissionId),
@@ -1189,9 +1320,10 @@ export function GradePanel({
 
   useEffect(() => {
     if (!errorToast) return;
+    const holdMs = errorToast.includes("Link:") ? 20000 : 5000;
     const timer = window.setTimeout(() => {
       setErrorToast(null);
-    }, 5000);
+    }, holdMs);
     return () => window.clearTimeout(timer);
   }, [errorToast]);
 
@@ -1599,30 +1731,97 @@ export function GradePanel({
     const manual = new Set(readManualCloses());
     visibleExams.forEach((rawExam) => {
       const item = rawExam as ExamExtended;
-      if (item.statusChoice || item.accepting !== false || !item.openAt || manual.has(item.id)) return;
+      if (item.statusChoice === "closed" || manual.has(item.id)) return;
+      if (item.closeAt && item.closeAt <= now && item.accepting !== false) {
+        onExamAccess(item.id, { accepting: false, statusChoice: "closed" });
+        void syncExamOpenFlag(item.id, false);
+        return;
+      }
+      if (item.statusChoice === "open") return;
+      if (!item.openAt || item.accepting !== false) return;
       const inWindow = item.openAt <= now && (!item.closeAt || item.closeAt > now);
-      if (inWindow) onExamAccess(item.id, { accepting: true });
+      if (inWindow) {
+        onExamAccess(item.id, { accepting: true, statusChoice: "open" });
+        void syncExamOpenFlag(item.id, true);
+      }
     });
   }, [visibleExams, onExamAccess, nowStamp]);
+
+  async function syncExamOpenFlag(localExamId: string, isOpen: boolean) {
+    await flushWorkspaceToServer();
+    const ok = await patchExamOpen(localExamId, isOpen);
+    if (!ok) setErrorToast("Đã đổi trên máy. Chưa cập nhật được trạng thái đề trên máy chủ.");
+    return ok;
+  }
+
+  async function copyTextKeepingGesture(textPromise: Promise<string>): Promise<boolean> {
+    const blobPromise = textPromise.then((text) => new Blob([text], { type: "text/plain" }));
+    void blobPromise.catch(() => undefined);
+    void textPromise.catch(() => undefined);
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": blobPromise })]);
+        return true;
+      } catch {
+        // Safari/Zalo có thể từ chối Promise; thử lại sau khi đã có chữ.
+      }
+    }
+    try {
+      const text = await textPromise;
+      if (!navigator.clipboard?.writeText) return false;
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   async function copyLinkFor(target: StoredExam) {
     const base = originUrl || window.location.origin;
     const slug = examSlug(target);
     const url = `${base}/thi/${slug}`;
     setCopyingExamId(target.id);
-    try {
+
+    const ready = (async () => {
       const pushed = await flushWorkspaceToServer();
-      if (!pushed) {
-        setErrorToast("Chưa đưa được đề lên máy chủ. Kiểm tra mạng rồi thử lại.");
-        return;
-      }
+      if (!pushed) return { ok: false as const, url, status: "" };
       const check = await fetch(`/api/thi/${encodeURIComponent(slug)}`, { cache: "no-store" });
-      if (!check.ok) {
+      if (!check.ok) return { ok: false as const, url, status: "" };
+      let status = "open";
+      try {
+        const payload = (await check.json()) as { status?: string };
+        if (payload.status) status = payload.status;
+      } catch {
+        status = "open";
+      }
+      return { ok: true as const, url, status };
+    })();
+
+    const textPromise = ready.then((result) => {
+      if (!result.ok) throw new Error("server");
+      return result.url;
+    });
+    const clipboardWrite = copyTextKeepingGesture(textPromise);
+
+    try {
+      const result = await ready;
+      const copied = await clipboardWrite;
+      if (!result.ok) {
+        setCopiedExamId(null);
         setErrorToast("Chưa đưa được đề lên máy chủ. Kiểm tra mạng rồi thử lại.");
         return;
       }
-      await navigator.clipboard.writeText(url);
+      if (!copied) {
+        setCopiedExamId(null);
+        setErrorToast(`Đã đưa đề lên. Chưa copy được. Link: ${result.url}`);
+        return;
+      }
       setCopiedExamId(target.id);
+      if (result.status === "not_open") {
+        setErrorToast("Đã copy link. Đề chưa tới giờ mở.");
+      } else if (result.status === "closed") {
+        setErrorToast("Đã copy link. Đề đang đóng.");
+      }
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -1645,9 +1844,12 @@ export function GradePanel({
 
     rememberManualClose(target.id, next !== "open");
     onExamAccess(target.id, { accepting: next === "open", statusChoice: next });
-    void patchExamOpen(target.id, next === "open").then((ok) => {
-      if (!ok) setErrorToast("Đã đổi trên máy. Chưa cập nhật được trạng thái đề trên máy chủ.");
+    const serverOpen = examServerIsOpen({
+      accepting: next === "open",
+      statusChoice: next,
+      openAt: target.openAt,
     });
+    void syncExamOpenFlag(target.id, serverOpen);
     setStatusToast({
       examId: target.id,
       title: target.title,
@@ -1660,9 +1862,13 @@ export function GradePanel({
     if (!statusToast) return;
     rememberManualClose(statusToast.examId, statusToast.prev !== "open");
     onExamAccess(statusToast.examId, { accepting: statusToast.prev === "open", statusChoice: statusToast.prev });
-    void patchExamOpen(statusToast.examId, statusToast.prev === "open").then((ok) => {
-      if (!ok) setErrorToast("Đã đổi trên máy. Chưa cập nhật được trạng thái đề trên máy chủ.");
+    const target = visibleExams.find((item) => item.id === statusToast.examId) as ExamExtended | undefined;
+    const serverOpen = examServerIsOpen({
+      accepting: statusToast.prev === "open",
+      statusChoice: statusToast.prev,
+      openAt: target?.openAt,
     });
+    void syncExamOpenFlag(statusToast.examId, serverOpen);
     setStatusToast(null);
   }
 
@@ -1707,6 +1913,7 @@ export function GradePanel({
     // Chưa nối onDeleteExam thì không xóa giả (chỉ ẩn cục bộ rồi đề quay lại khi tải lại trang)
     if (!onDeleteExam) return;
 
+    onExamAccess(targetId, { accepting: false, statusChoice: "closed" });
     await flushWorkspaceToServer();
     const closed = await patchExamOpen(targetId, false);
     if (!closed) {
@@ -1766,16 +1973,7 @@ export function GradePanel({
       return;
     }
     const rect = triggerEl.getBoundingClientRect();
-    const menuWidth = 176;
-    const menuHeight = 132;
-    const maxLeft = Math.max(12, window.innerWidth - menuWidth - 12);
-    const left = Math.min(Math.max(12, rect.left), maxLeft);
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const top =
-      spaceBelow < menuHeight + 12 && rect.top > menuHeight + 12
-        ? rect.top - menuHeight - 6
-        : rect.bottom + 6;
-    setStatusMenuCoords({ top, left });
+    setStatusMenuCoords(placeStatusMenu(rect));
     setOpenMenuId(null);
     setConfirmDeleteId(null);
     setStatusMenuId(targetId);
@@ -1788,20 +1986,18 @@ export function GradePanel({
       return;
     }
     const rect = triggerEl.getBoundingClientRect();
-    const menuWidth = 176;
-    const menuHeight = 104;
-    const maxLeft = Math.max(12, window.innerWidth - menuWidth - 12);
-    const left = Math.min(Math.max(12, rect.right - menuWidth), maxLeft);
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const top =
-      spaceBelow < menuHeight + 12 && rect.top > menuHeight + 12
-        ? rect.top - menuHeight - 6
-        : rect.bottom + 6;
-    setMenuCoords({ top, left });
+    setMenuAnchor({ top: rect.top, bottom: rect.bottom, right: rect.right });
+    setMenuCoords(placeExamMenu(rect, 104));
     setStatusMenuId(null);
     setConfirmDeleteId(null);
     setOpenMenuId(targetId);
   }
+
+  useEffect(() => {
+    if (!openMenuId || !menuAnchor) return;
+    const menuHeight = confirmDeleteId === openMenuId ? 188 : 104;
+    setMenuCoords(placeExamMenu(menuAnchor, menuHeight));
+  }, [confirmDeleteId, menuAnchor, openMenuId]);
 
   function handleSaveEssayGrade(
     student: StoredStudent,
@@ -2508,14 +2704,14 @@ export function GradePanel({
                         <button
                           type="button"
                           onClick={() => void handleDeleteExam(activeMenuExam.id)}
-                          className="h-7 flex-1 cursor-pointer rounded-md bg-[#DC2626] px-2 text-[11px] font-semibold text-white hover:bg-[#B91C1C]"
+                          className="min-h-11 flex-1 cursor-pointer rounded-md bg-[#DC2626] px-2 text-xs font-semibold text-white hover:bg-[#B91C1C]"
                         >
                           Xóa
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="h-7 flex-1 cursor-pointer rounded-md border border-[#E2E8F0] bg-white px-2 text-[11px] font-medium text-[#64748B]"
+                          className="min-h-11 flex-1 cursor-pointer rounded-md border border-[#E2E8F0] bg-white px-2 text-xs font-medium text-[#64748B]"
                         >
                           Hủy
                         </button>
@@ -2542,9 +2738,9 @@ export function GradePanel({
         <div
           role="status"
           aria-live="polite"
-          className="fixed right-4 bottom-4 z-50 flex items-center gap-3 rounded-xl border border-[#1E293B] bg-[#0F172A] px-3.5 py-2.5 text-xs text-white shadow-lg"
+          className="fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A] px-3.5 py-2 text-xs text-white shadow-lg"
         >
-          <span className="max-w-[260px] truncate font-medium">
+          <span className="min-w-0 max-w-[220px] truncate font-medium sm:max-w-[260px]">
             {statusToast.next === "open"
               ? `Đã mở phiếu "${statusToast.title}"`
               : statusToast.next === "scheduled"
@@ -2554,18 +2750,18 @@ export function GradePanel({
           <button
             type="button"
             onClick={handleUndoStatus}
-            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white/15 px-2.5 text-xs font-semibold text-white transition hover:bg-white/25"
+            className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white/15 px-3 text-xs font-semibold text-white transition hover:bg-white/25 md:h-8"
           >
-            <RotateCcw className="h-3 w-3" />
+            <RotateCcw className="h-3.5 w-3.5" />
             <span>Hoàn tác</span>
           </button>
           <button
             type="button"
             aria-label="Đóng thông báo"
             onClick={() => setStatusToast(null)}
-            className="cursor-pointer text-[#94A3B8] hover:text-white"
+            className="grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-lg text-[#94A3B8] hover:text-white md:h-8 md:w-8"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       ) : null}
@@ -2574,18 +2770,20 @@ export function GradePanel({
         <div
           role="alert"
           aria-live="assertive"
-          className={`fixed right-4 z-50 flex items-center gap-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-semibold text-[#991B1B] shadow-lg ${
-            statusToast ? "bottom-16" : "bottom-4"
+          className={`fixed left-4 right-4 z-50 flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-xs font-semibold text-[#991B1B] shadow-lg sm:left-auto sm:max-w-[min(420px,calc(100vw-2rem))] ${
+            statusToast
+              ? "bottom-[calc(5.75rem+env(safe-area-inset-bottom))]"
+              : "bottom-[max(1rem,env(safe-area-inset-bottom))]"
           }`}
         >
-          <span className="max-w-[300px]">{errorToast}</span>
+          <span className="min-w-0 flex-1 break-all py-2">{errorToast}</span>
           <button
             type="button"
             aria-label="Đóng cảnh báo"
             onClick={() => setErrorToast(null)}
-            className="cursor-pointer text-[#DC2626] hover:text-[#991B1B]"
+            className="grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-lg text-[#DC2626] hover:text-[#991B1B] md:h-8 md:w-8"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       ) : null}
@@ -2865,14 +3063,14 @@ export function GradePanel({
                           <button
                             type="button"
                             onClick={() => void handleRetryStudent(row.student.id)}
-                            className="h-8 flex-1 cursor-pointer rounded-md bg-[#DC2626] px-2 text-[11px] font-semibold text-white"
+                            className="min-h-11 flex-1 cursor-pointer rounded-md bg-[#DC2626] px-2 text-xs font-semibold text-white"
                           >
                             Cho làm lại
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmRetryId(null)}
-                            className="h-8 flex-1 cursor-pointer rounded-md border border-[#E2E8F0] bg-white px-2 text-[11px] font-medium text-[#64748B]"
+                            className="min-h-11 flex-1 cursor-pointer rounded-md border border-[#E2E8F0] bg-white px-2 text-xs font-medium text-[#64748B]"
                           >
                             Hủy
                           </button>
@@ -3469,7 +3667,7 @@ function ExamFileDrawer({
         onClick={(e) => e.stopPropagation()}
         className="flex h-full w-full max-w-2xl flex-col border-r border-[#E2E8F0] bg-white shadow-2xl"
       >
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] px-4">
+        <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 md:h-12">
           <h3 className="font-heading truncate text-sm font-extrabold text-[#0F172A]">
             Đề bài · {title}
           </h3>
@@ -3477,7 +3675,7 @@ function ExamFileDrawer({
             type="button"
             aria-label="Đóng đề bài"
             onClick={onClose}
-            className="grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+            className="grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] md:h-8 md:w-8"
           >
             <X className="h-4 w-4" />
           </button>
@@ -3718,6 +3916,13 @@ function EssayGradingDrawer({
   const [aiBusy, setAiBusy] = useState(false);
   const [zoomImg, setZoomImg] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    | { kind: "close" }
+    | { kind: "ai"; typedCount: number }
+    | { kind: "blank"; goNext: boolean; blankCount: number }
+    | null
+  >(null);
+  const skipBlankConfirmRef = useRef(false);
   const backdropDownRef = useRef(false);
 
   const [leftTab, setLeftTab] = useState<"exam" | "sample">(() =>
@@ -3974,7 +4179,10 @@ function EssayGradingDrawer({
 
   // Bản chấm chưa lưu (điểm, nhận xét, kết quả AI) chỉ nằm trong state, nên hỏi trước khi đóng
   const requestClose = useCallback(() => {
-    if (dirty && !window.confirm("Bản chấm chưa lưu sẽ bị mất. Vẫn đóng?")) return;
+    if (dirty) {
+      setPendingConfirm({ kind: "close" });
+      return;
+    }
     onClose();
   }, [dirty, onClose]);
 
@@ -3985,11 +4193,15 @@ function EssayGradingDrawer({
         setZoomImg(null);
         return;
       }
+      if (pendingConfirm) {
+        setPendingConfirm(null);
+        return;
+      }
       requestClose();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [zoomImg, requestClose]);
+  }, [pendingConfirm, zoomImg, requestClose]);
 
   if (!row) return null;
 
@@ -4063,14 +4275,16 @@ function EssayGradingDrawer({
     const typedCount = essayQuestions.filter(
       (eq) => (view.scores[eq.id] ?? "").trim() !== "",
     ).length;
-    if (
-      typedCount > 0 &&
-      !window.confirm(
-        `AI sẽ ghi đè điểm và nhận xét của ${typedCount} câu đã có điểm. Vẫn tiếp tục?`,
-      )
-    ) {
+    if (typedCount > 0) {
+      setPendingConfirm({ kind: "ai", typedCount });
       return;
     }
+
+    await runSuggestWithAi();
+  }
+
+  async function runSuggestWithAi() {
+    if (!row || aiBusy || essayQuestions.length === 0) return;
 
     if (aiAbortRef.current) {
       aiAbortRef.current.abort();
@@ -4286,12 +4500,11 @@ function EssayGradingDrawer({
     const blankCount = essayQuestions.filter(
       (eq) => (view.scores[eq.id] ?? "").trim() === "",
     ).length;
-    if (
-      blankCount > 0 &&
-      !window.confirm(`Còn ${blankCount} câu chưa nhập điểm, sẽ được lưu là 0 điểm. Vẫn tiếp tục?`)
-    ) {
+    if (blankCount > 0 && !skipBlankConfirmRef.current) {
+      setPendingConfirm({ kind: "blank", goNext, blankCount });
       return;
     }
+    skipBlankConfirmRef.current = false;
 
     if (aiAbortRef.current) {
       aiAbortRef.current.abort();
@@ -4351,7 +4564,7 @@ function EssayGradingDrawer({
         aria-modal="true"
         aria-label={`Chấm tự luận ${row.student.name}`}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl lg:h-[96vh] lg:max-w-[1440px] lg:rounded-2xl lg:border lg:border-[#CBD5E1]"
+        className="relative flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl lg:h-[96vh] lg:max-w-[1440px] lg:rounded-2xl lg:border lg:border-[#CBD5E1]"
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] px-4 py-2.5">
           <div className="min-w-0">
@@ -4388,7 +4601,7 @@ function EssayGradingDrawer({
             type="button"
             aria-label="Đóng"
             onClick={requestClose}
-            className="grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+            className="grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] md:h-8 md:w-8"
           >
             <X className="h-4 w-4" />
           </button>
@@ -4408,7 +4621,7 @@ function EssayGradingDrawer({
                 setMobileTab(key);
                 if (key === "exam" || key === "sample") setLeftTab(key);
               }}
-              className={`h-8 cursor-pointer rounded-lg text-xs font-semibold transition ${
+              className={`h-11 cursor-pointer rounded-lg text-xs font-semibold transition ${
                 mobileTab === key
                   ? "bg-[#2563EB] text-white"
                   : "bg-white text-[#475569] hover:text-[#0F172A]"
@@ -4936,6 +5149,34 @@ function EssayGradingDrawer({
           </div>
         </div>
       </div>
+
+      {pendingConfirm ? (
+        <InlineConfirm
+          message={
+            pendingConfirm.kind === "close"
+              ? "Bản chấm chưa lưu sẽ bị mất. Vẫn đóng?"
+              : pendingConfirm.kind === "ai"
+                ? `AI sẽ ghi đè điểm và nhận xét của ${pendingConfirm.typedCount} câu đã có điểm. Vẫn tiếp tục?`
+                : `Còn ${pendingConfirm.blankCount} câu chưa nhập điểm, sẽ được lưu là 0 điểm. Vẫn tiếp tục?`
+          }
+          confirmLabel={pendingConfirm.kind === "close" ? "Đóng" : "Tiếp tục"}
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => {
+            const current = pendingConfirm;
+            setPendingConfirm(null);
+            if (current.kind === "close") {
+              onClose();
+              return;
+            }
+            if (current.kind === "ai") {
+              void runSuggestWithAi();
+              return;
+            }
+            skipBlankConfirmRef.current = true;
+            commit(current.goNext);
+          }}
+        />
+      ) : null}
 
       {zoomImg ? (
         <div
@@ -5640,6 +5881,8 @@ function ExamModal({
   const [invalidPart3Idx, setInvalidPart3Idx] = useState<number[]>([]);
   const [isDirty, setIsDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [confirmSuspicious, setConfirmSuspicious] = useState<string | null>(null);
+  const skipSuspiciousRef = useRef(false);
 
   const mountedRef = useRef(true);
   const uploadSeqRef = useRef(0);
@@ -5949,12 +6192,14 @@ function ExamModal({
     if (part2.length > 0 && part2.every((row) => row[0] && row[1] && !row[2] && !row[3])) {
       suspicious.push("Phần II đang là đáp án mặc định Đ - Đ - S - S");
     }
-    if (
-      suspicious.length > 0 &&
-      !window.confirm(`${suspicious.join("; ")}. Thầy cô đã nhập đúng đáp án chưa? Vẫn lưu đề này?`)
-    ) {
+    if (suspicious.length > 0 && !skipSuspiciousRef.current) {
+      setConfirmSuspicious(
+        `${suspicious.join("; ")}. Thầy cô đã nhập đúng đáp án chưa? Vẫn lưu đề này?`,
+      );
       return;
     }
+    skipSuspiciousRef.current = false;
+    setConfirmSuspicious(null);
 
     const targetId = draftId;
     const nextOpenAt = openSchedule.value;
@@ -6034,7 +6279,7 @@ function ExamModal({
         aria-modal="true"
         aria-label={initialExam ? "Sửa đề kiểm tra" : "Tạo đề kiểm tra"}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-4xl flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[92vh] sm:rounded-2xl sm:border sm:border-[#CBD5E1]"
+        className="relative flex h-full w-full max-w-4xl flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[92vh] sm:rounded-2xl sm:border sm:border-[#CBD5E1]"
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3 sm:px-5">
           <div className="min-w-0">
@@ -6052,7 +6297,7 @@ function ExamModal({
             type="button"
             aria-label="Đóng cửa sổ"
             onClick={requestClose}
-            className="grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+            className="grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-lg text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] md:h-8 md:w-8"
           >
             <X className="h-4 w-4" />
           </button>
@@ -6693,14 +6938,14 @@ function ExamModal({
               <button
                 type="button"
                 onClick={() => setConfirmDiscard(false)}
-                className="h-7 cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-2.5 font-semibold text-[#334155]"
+                className="h-11 cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-2.5 font-semibold text-[#334155] md:h-8"
               >
                 Tiếp tục sửa
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="h-7 cursor-pointer rounded-lg bg-[#DC2626] px-2.5 font-semibold text-white hover:bg-[#B91C1C]"
+                className="h-11 cursor-pointer rounded-lg bg-[#DC2626] px-2.5 font-semibold text-white hover:bg-[#B91C1C] md:h-8"
               >
                 Đóng &amp; bỏ
               </button>
@@ -6754,6 +6999,19 @@ function ExamModal({
             className="max-h-[88vh] max-w-full rounded-xl bg-white object-contain"
           />
         </div>
+      ) : null}
+
+      {confirmSuspicious ? (
+        <InlineConfirm
+          message={confirmSuspicious}
+          confirmLabel="Vẫn lưu"
+          onCancel={() => setConfirmSuspicious(null)}
+          onConfirm={() => {
+            skipSuspiciousRef.current = true;
+            setConfirmSuspicious(null);
+            handleSubmit();
+          }}
+        />
       ) : null}
     </div>
   );

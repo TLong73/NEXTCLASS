@@ -1,3 +1,5 @@
+import { formatVnDay } from "@/lib/admin/billing";
+
 export type PlanTier = "trial" | "plus" | "pro" | "plus_yearly" | "pro_yearly" | "classroom_yearly";
 
 export function isPlusTier(tier: string | null | undefined) {
@@ -20,12 +22,14 @@ export function planExpired(input: {
   trialEndsAt: string | null | undefined;
   subscriptionEndsAt: string | null | undefined;
 }, now = Date.now()) {
-  if (isPlusTier(input.planTier) || isProTier(input.planTier)) {
-    if (!input.subscriptionEndsAt) return false;
-    return new Date(input.subscriptionEndsAt).getTime() < now;
-  }
-  if (!input.trialEndsAt) return false;
-  return new Date(input.trialEndsAt).getTime() < now;
+  const paid = isPlusTier(input.planTier) || isProTier(input.planTier);
+  const endIso = paid
+    ? input.subscriptionEndsAt || input.trialEndsAt
+    : input.trialEndsAt;
+  if (!endIso) return true;
+  const end = new Date(endIso).getTime();
+  if (Number.isNaN(end)) return true;
+  return end <= now;
 }
 
 export function planBadge(input: {
@@ -48,12 +52,7 @@ export function planLabel(tier: string | null | undefined) {
 }
 
 export function formatViDay(iso: string | null | undefined) {
-  if (!iso) return "—";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
-  const day = String(date.getDate()).padStart(2, "0");
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  return `${day}/${month}/${date.getFullYear()}`;
+  return formatVnDay(iso);
 }
 
 export function addMonths(from: Date, months: number) {
