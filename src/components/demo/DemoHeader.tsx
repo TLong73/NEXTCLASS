@@ -112,7 +112,7 @@ export function DemoHeader({
           </button>
           <span className="hidden h-7 w-px shrink-0 bg-[#E2E8F0] sm:block" aria-hidden="true" />
           <h1 className="font-heading min-w-0 flex-1 truncate text-base font-extrabold tracking-tight sm:text-xl">
-            <span className="sm:hidden">{called ? `Chào, ${called}` : "Chào"}</span>
+            <span className="sm:hidden">{called ? `Xin chào, ${called}` : "Xin chào"}</span>
             <span className="hidden sm:inline">{title}</span>
           </h1>
         </div>

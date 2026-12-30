@@ -362,6 +362,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
                   onViewModeChange={setGradeView}
                   onSaveExam={room.saveExam}
                   onDeleteExam={room.deleteExam}
+                  onDeleteAttempt={room.deleteAttempt}
                   onExamAccess={room.setExamAccess}
                   onAttempt={room.addAttempt}
                 />

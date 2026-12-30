@@ -8,6 +8,8 @@
 -- Policy exam_submissions dưới đây là trạng thái SAU migration
 -- 20261224140700_exam_submissions_server_flow.sql.
 -- Trước khi chạy migration, live vẫn còn policy "Owner manages submissions" FOR ALL.
+-- Cột essay_images và bucket essay-submissions lấy từ migration
+-- 20261230170000_essay_images_storage.sql. Bạn tự chạy file đó trên Dashboard.
 -- Các bảng cũ trong file trước (class_enrollments, attendance_records, exam_results,
 -- assignments, submissions, payment_records) không còn trên live nên không ghi lại.
 
@@ -110,6 +112,7 @@ create table if not exists exam_submissions (
   status text not null default 'submitted',
   teacher_comment text not null default '',
   submitted_at timestamptz not null default now(),
+  essay_images jsonb not null default '{}'::jsonb,
   constraint exam_submissions_exam_id_student_id_key unique (exam_id, student_id)
 );
 
@@ -259,3 +262,15 @@ drop policy if exists exam_files_delete on storage.objects;
 create policy exam_files_delete on storage.objects
   for delete to authenticated
   using (bucket_id = 'exam-files');
+
+-- [SQL Đợt 7] kho ảnh bài tự luận. Private. Không policy public/anon.
+-- Upload và xem qua signed URL từ service role sau khi API kiểm quyền.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'essay-submissions',
+  'essay-submissions',
+  false,
+  3145728,
+  array['image/jpeg', 'image/png', 'image/webp']
+)
+on conflict (id) do nothing;

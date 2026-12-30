@@ -59,7 +59,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ exa
     const [subs, students] = await Promise.all([
       supabase
         .from("exam_submissions")
-        .select("id, student_id, answers, teacher_comment, submitted_at, status")
+        .select(
+          "id, student_id, answers, teacher_comment, submitted_at, status, part1_score, part2_score, part3_score, essay_score, total_score, question_grades",
+        )
         .eq("exam_id", examId)
         .order("submitted_at", { ascending: true }),
       supabase.from("students").select("id, name").eq("class_id", row.class_id).eq("owner_id", user.id),
@@ -81,6 +83,13 @@ export async function GET(_request: Request, { params }: { params: Promise<{ exa
       answers: readAnswers(item.answers),
       comment: typeof item.teacher_comment === "string" ? item.teacher_comment : "",
       status: typeof item.status === "string" ? item.status : "submitted",
+      part1Score: Number(item.part1_score) || 0,
+      part2Score: Number(item.part2_score) || 0,
+      part3Score: Number(item.part3_score) || 0,
+      essayScore:
+        item.essay_score === null || item.essay_score === undefined ? null : Number(item.essay_score),
+      totalScore: Number(item.total_score) || 0,
+      questionGrades: Array.isArray(item.question_grades) ? item.question_grades : [],
     }));
 
     return json({ submissions });

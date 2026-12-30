@@ -41,7 +41,12 @@ import { ScoreReportModal } from "@/components/demo/ScoreReportModal";
 import { useSentMarks } from "@/components/demo/StudentPickList";
 import type { DemoAttempt, ManualScore } from "@/data/mockDemoData";
 import { MenuSelect } from "@/components/ui/MenuSelect";
-import { examSlug, localISODate, type StoredExam, type StoredStudent } from "@/lib/classStore";
+import { examSlug, flushWorkspaceToServer, localISODate, type StoredExam, type StoredStudent } from "@/lib/classStore";
+import {
+  deleteSubmissionForRetry,
+  patchExamOpen,
+  patchSubmissionScores,
+} from "@/lib/teacher-exam-api";
 import {
   attemptsToMerge,
   fetchExamSubmissions,
@@ -921,6 +926,7 @@ export function GradePanel({
   onViewModeChange,
   onSaveExam,
   onDeleteExam,
+  onDeleteAttempt,
   onExamAccess,
   onAttempt,
 }: {
@@ -935,6 +941,7 @@ export function GradePanel({
   onViewModeChange?: (mode: "archive" | "grading") => void;
   onSaveExam: (exam: StoredExam) => void;
   onDeleteExam?: (examId: string) => void;
+  onDeleteAttempt?: (examId: string, studentId: string) => void;
   onExamAccess: (examId: string, patch: { accepting?: boolean; reveal?: boolean; statusChoice?: ExamStatus }) => void;
   onAttempt: (attempt: DemoAttempt) => void;
 }) {
@@ -945,6 +952,8 @@ export function GradePanel({
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [editingExam, setEditingExam] = useState<ExamExtended | null>(null);
   const [copiedExamId, setCopiedExamId] = useState<string | null>(null);
+  const [copyingExamId, setCopyingExamId] = useState<string | null>(null);
+  const [confirmRetryId, setConfirmRetryId] = useState<string | null>(null);
   const [slipId, setSlipId] = useState<string | null>(null);
   const [essayDrawerStudentId, setEssayDrawerStudentId] = useState<string | null>(null);
   const [examViewerOpen, setExamViewerOpen] = useState(false);
@@ -1072,6 +1081,9 @@ export function GradePanel({
       });
       for (const attempt of merged) onAttemptRef.current(attempt);
 
+      const allSubs = loadSubmissions();
+      let subsChanged = false;
+      const nextSubs = [...allSubs];
       const unseen: string[] = [];
       for (const submission of loaded.submissions) {
         const student = classStudents.find(
@@ -1080,6 +1092,48 @@ export function GradePanel({
         if (!student) continue;
         nextIds[`${item.id}:${student.id}`] = submission.id;
         if (!seen.has(submission.id)) unseen.push(submission.id);
+
+        const reviewed = submission.status === "reviewed" || submission.status === "ai_graded";
+        const idx = nextSubs.findIndex((row) => row.examId === item.id && row.studentId === student.id);
+        const grades = (Array.isArray(submission.questionGrades) ? submission.questionGrades : []).map(
+          (grade) => ({
+            questionId: grade.questionId,
+            score: grade.score,
+            maxScore: typeof grade.maxScore === "number" ? grade.maxScore : 0,
+            stepFeedback: grade.stepFeedback ?? "",
+          }),
+        );
+        if (idx < 0) {
+          nextSubs.push({
+            id: submission.id,
+            examId: item.id,
+            studentId: student.id,
+            submittedAt: submission.submittedAt || new Date().toISOString(),
+            status: reviewed ? (submission.status as "reviewed" | "ai_graded") : "submitted",
+            answers: [],
+            questionGrades: reviewed ? grades : [],
+            totalScore: typeof submission.essayScore === "number" ? submission.essayScore : 0,
+            teacherComment: submission.comment || "",
+          });
+          subsChanged = true;
+        } else if (reviewed && nextSubs[idx].status !== "reviewed") {
+          nextSubs[idx] = {
+            ...nextSubs[idx],
+            status: submission.status === "ai_graded" ? "ai_graded" : "reviewed",
+            questionGrades: grades.length > 0 ? grades : nextSubs[idx].questionGrades,
+            totalScore:
+              typeof submission.essayScore === "number" ? submission.essayScore : nextSubs[idx].totalScore,
+            teacherComment: submission.comment || nextSubs[idx].teacherComment,
+          };
+          subsChanged = true;
+        }
+      }
+      if (subsChanged) {
+        const saved = saveSubmissionsSafe(nextSubs);
+        if (saved.ok) {
+          setSubmissions(nextSubs);
+          window.dispatchEvent(new Event(EXAM_SYNC_EVENT));
+        }
       }
       nextUnseen[item.id] = unseen;
     }
@@ -1190,7 +1244,22 @@ export function GradePanel({
   function commitPart(row: GradedRow, partKey: keyof ManualScore, value: number) {
     if (!exam || !paper) return;
     markStudentSeen(exam.id, row.student.id);
-    onAttempt(withManual(exam, row.student, row.attempt, row.grade, partKey, value, paper));
+    const nextAttempt = withManual(exam, row.student, row.attempt, row.grade, partKey, value, paper);
+    onAttempt(nextAttempt);
+    const manual = (nextAttempt as AttemptWithEssay).manual;
+    const essayScore = (nextAttempt as AttemptWithEssay).essayScore;
+    const part1 = manual?.part1 ?? row.grade?.part1 ?? 0;
+    const part2 = manual?.part2 ?? row.grade?.part2 ?? 0;
+    const part3 = manual?.part3 ?? row.grade?.part3 ?? 0;
+    const essay = typeof essayScore === "number" ? essayScore : 0;
+    void patchSubmissionScores(exam.id, exam.classId, row.student.id, {
+      part1Score: part1,
+      part2Score: part2,
+      part3Score: part3,
+      totalScore: Math.round((part1 + part2 + part3 + essay) * 100) / 100,
+    }).then((ok) => {
+      if (!ok) setErrorToast("Đã lưu trên máy. Chưa ghi được điểm lên máy chủ.");
+    });
   }
 
   const classAttempts = useMemo(
@@ -1538,8 +1607,20 @@ export function GradePanel({
 
   async function copyLinkFor(target: StoredExam) {
     const base = originUrl || window.location.origin;
-    const url = `${base}/thi/${examSlug(target)}`;
+    const slug = examSlug(target);
+    const url = `${base}/thi/${slug}`;
+    setCopyingExamId(target.id);
     try {
+      const pushed = await flushWorkspaceToServer();
+      if (!pushed) {
+        setErrorToast("Chưa đưa được đề lên máy chủ. Kiểm tra mạng rồi thử lại.");
+        return;
+      }
+      const check = await fetch(`/api/thi/${encodeURIComponent(slug)}`, { cache: "no-store" });
+      if (!check.ok) {
+        setErrorToast("Chưa đưa được đề lên máy chủ. Kiểm tra mạng rồi thử lại.");
+        return;
+      }
       await navigator.clipboard.writeText(url);
       setCopiedExamId(target.id);
       if (copyTimerRef.current !== null) {
@@ -1551,7 +1632,9 @@ export function GradePanel({
       }, 3000);
     } catch {
       setCopiedExamId(null);
-      setErrorToast("Không sao chép được link. Hãy thử copy thủ công.");
+      setErrorToast("Chưa đưa được đề lên máy chủ. Kiểm tra mạng rồi thử lại.");
+    } finally {
+      setCopyingExamId((prev) => (prev === target.id ? null : prev));
     }
   }
 
@@ -1562,6 +1645,9 @@ export function GradePanel({
 
     rememberManualClose(target.id, next !== "open");
     onExamAccess(target.id, { accepting: next === "open", statusChoice: next });
+    void patchExamOpen(target.id, next === "open").then((ok) => {
+      if (!ok) setErrorToast("Đã đổi trên máy. Chưa cập nhật được trạng thái đề trên máy chủ.");
+    });
     setStatusToast({
       examId: target.id,
       title: target.title,
@@ -1574,6 +1660,9 @@ export function GradePanel({
     if (!statusToast) return;
     rememberManualClose(statusToast.examId, statusToast.prev !== "open");
     onExamAccess(statusToast.examId, { accepting: statusToast.prev === "open", statusChoice: statusToast.prev });
+    void patchExamOpen(statusToast.examId, statusToast.prev === "open").then((ok) => {
+      if (!ok) setErrorToast("Đã đổi trên máy. Chưa cập nhật được trạng thái đề trên máy chủ.");
+    });
     setStatusToast(null);
   }
 
@@ -1593,9 +1682,37 @@ export function GradePanel({
     window.dispatchEvent(new Event(EXAM_SYNC_EVENT));
   }
 
-  function handleDeleteExam(targetId: string) {
+  async function handleRetryStudent(studentId: string) {
+    if (!exam) return;
+    const ok = await deleteSubmissionForRetry(exam.id, exam.classId, studentId);
+    if (!ok) {
+      setErrorToast("Chưa cho làm lại được. Kiểm tra mạng rồi thử lại.");
+      return;
+    }
+    onDeleteAttempt?.(exam.id, studentId);
+    const remaining = loadSubmissions().filter(
+      (item) => !(item.examId === exam.id && item.studentId === studentId),
+    );
+    const saved = saveSubmissionsSafe(remaining);
+    if (saved.ok) {
+      setSubmissions(remaining);
+      window.dispatchEvent(new Event(EXAM_SYNC_EVENT));
+    }
+    setConfirmRetryId(null);
+    setEssayDrawerStudentId((current) => (current === studentId ? null : current));
+    setSlipId((current) => (current === studentId ? null : current));
+  }
+
+  async function handleDeleteExam(targetId: string) {
     // Chưa nối onDeleteExam thì không xóa giả (chỉ ẩn cục bộ rồi đề quay lại khi tải lại trang)
     if (!onDeleteExam) return;
+
+    await flushWorkspaceToServer();
+    const closed = await patchExamOpen(targetId, false);
+    if (!closed) {
+      setErrorToast("Chưa đóng được đề trên máy chủ. Hãy thử lại.");
+      return;
+    }
 
     // Gọi tầng lưu trữ trước; chỉ khi xóa thành công mới ẩn đề và dọn bài nộp cục bộ
     try {
@@ -1770,6 +1887,27 @@ export function GradePanel({
 
     onAttempt(nextAttempt as DemoAttempt);
 
+    const objective = targetRow?.grade;
+    const part1 = objective?.part1 ?? 0;
+    const part2 = objective?.part2 ?? 0;
+    const part3 = objective?.part3 ?? 0;
+    void patchSubmissionScores(exam.id, exam.classId, student.id, {
+      part1Score: part1,
+      part2Score: part2,
+      part3Score: part3,
+      essayScore: totalEssay,
+      totalScore: Math.round((part1 + part2 + part3 + totalEssay) * 100) / 100,
+      comment,
+      questionGrades: formattedGrades.map((item) => ({
+        questionId: item.questionId,
+        score: item.score,
+        maxScore: item.maxScore,
+        stepFeedback: item.stepFeedback,
+      })),
+    }).then((ok) => {
+      if (!ok) setErrorToast("Đã lưu trên máy. Chưa ghi được điểm tự luận lên máy chủ.");
+    });
+
     if (goNext) {
       const currentIdx = rows.findIndex((r) => r.student.id === student.id);
       const afterCurrent = currentIdx >= 0 ? rows.slice(currentIdx + 1) : rows;
@@ -1897,6 +2035,7 @@ export function GradePanel({
                 const isClosed = phase === "closed";
                 const isScheduled = phase === "scheduled";
                 const isCopied = copiedExamId === item.id;
+                const isCopying = copyingExamId === item.id;
                 const isMenuOpen = openMenuId === item.id;
                 const isStatusOpen = statusMenuId === item.id;
                 const totalStudents = students.length;
@@ -2031,11 +2170,12 @@ export function GradePanel({
                       <div className="mt-3 flex items-center gap-2">
                         <button
                           type="button"
+                          disabled={isCopying}
                           onClick={(e) => {
                             e.stopPropagation();
                             void copyLinkFor(item);
                           }}
-                          className={`inline-flex h-10 flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                          className={`inline-flex h-10 flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-70 ${
                             isCopied
                               ? "border-[#86EFAC] bg-[#ECFDF5] text-[#15803D]"
                               : isClosed
@@ -2048,7 +2188,7 @@ export function GradePanel({
                           ) : (
                             <Copy className="h-3.5 w-3.5" />
                           )}
-                          <span>{isCopied ? "Đã copy" : "Copy link"}</span>
+                          <span>{isCopying ? "Đang đưa đề lên..." : isCopied ? "Đã copy" : "Copy link"}</span>
                         </button>
                         <button
                           type="button"
@@ -2092,6 +2232,7 @@ export function GradePanel({
                     const isClosed = phase === "closed";
                     const isScheduled = phase === "scheduled";
                     const isCopied = copiedExamId === item.id;
+                    const isCopying = copyingExamId === item.id;
                     const isMenuOpen = openMenuId === item.id;
                     const isStatusOpen = statusMenuId === item.id;
                     const totalStudents = students.length;
@@ -2249,11 +2390,12 @@ export function GradePanel({
                             <div className="flex items-center justify-end gap-1.5">
                               <button
                                 type="button"
+                                disabled={isCopying}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   void copyLinkFor(item);
                                 }}
-                                className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                                className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-70 ${
                                   isCopied
                                     ? "border-[#86EFAC] bg-[#ECFDF5] text-[#15803D]"
                                     : isClosed
@@ -2266,7 +2408,7 @@ export function GradePanel({
                                 ) : (
                                   <Copy className="h-3.5 w-3.5" />
                                 )}
-                                <span>{isCopied ? "Đã copy" : "Copy link"}</span>
+                                <span>{isCopying ? "Đang đưa đề lên..." : isCopied ? "Đã copy" : "Copy link"}</span>
                               </button>
 
                               <button
@@ -2360,12 +2502,12 @@ export function GradePanel({
                   {confirmDeleteId === activeMenuExam.id ? (
                     <div className="space-y-1.5 rounded-lg bg-[#FEF2F2] p-2">
                       <p className="text-[11px] font-semibold text-[#991B1B]">
-                        {deleteSubCount > 0 ? `Xóa đề này và ${deleteSubCount} bài nộp?` : "Xóa đề này?"}
+                        Đề sẽ biến mất trên máy thầy cô. Link học sinh bị đóng. Bài nộp trên máy chủ vẫn giữ.
                       </p>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => handleDeleteExam(activeMenuExam.id)}
+                          onClick={() => void handleDeleteExam(activeMenuExam.id)}
                           className="h-7 flex-1 cursor-pointer rounded-md bg-[#DC2626] px-2 text-[11px] font-semibold text-white hover:bg-[#B91C1C]"
                         >
                           Xóa
@@ -2713,6 +2855,39 @@ export function GradePanel({
                     <FileText className="h-3.5 w-3.5" />
                     Phiếu báo điểm
                   </button>
+                  {row.submitted ? (
+                    confirmRetryId === row.student.id ? (
+                      <div className="mt-2 space-y-1.5 rounded-lg bg-[#FEF2F2] p-2">
+                        <p className="text-[11px] font-semibold text-[#991B1B]">
+                          Cho em này làm lại? Bài đã nộp sẽ bị xóa.
+                        </p>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleRetryStudent(row.student.id)}
+                            className="h-8 flex-1 cursor-pointer rounded-md bg-[#DC2626] px-2 text-[11px] font-semibold text-white"
+                          >
+                            Cho làm lại
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRetryId(null)}
+                            className="h-8 flex-1 cursor-pointer rounded-md border border-[#E2E8F0] bg-white px-2 text-[11px] font-medium text-[#64748B]"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRetryId(row.student.id)}
+                        className="mt-2 inline-flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-[#E2E8F0] px-2.5 text-xs font-semibold text-[#64748B] hover:border-[#DC2626] hover:text-[#DC2626]"
+                      >
+                        Cho làm lại
+                      </button>
+                    )
+                  ) : null}
                 </div>
               ))
             )}
@@ -2877,6 +3052,39 @@ export function GradePanel({
                           <FileText className="h-3.5 w-3.5" />
                           Phiếu báo điểm
                         </button>
+                        {row.submitted ? (
+                          confirmRetryId === row.student.id ? (
+                            <div className="mt-1.5 space-y-1 rounded-lg bg-[#FEF2F2] p-1.5 text-left">
+                              <p className="text-[11px] font-semibold text-[#991B1B]">
+                                Cho em này làm lại? Bài đã nộp sẽ bị xóa.
+                              </p>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRetryStudent(row.student.id)}
+                                  className="h-7 flex-1 cursor-pointer rounded-md bg-[#DC2626] px-2 text-[11px] font-semibold text-white"
+                                >
+                                  Cho làm lại
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRetryId(null)}
+                                  className="h-7 flex-1 cursor-pointer rounded-md border border-[#E2E8F0] bg-white px-2 text-[11px] font-medium text-[#64748B]"
+                                >
+                                  Hủy
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRetryId(row.student.id)}
+                              className="mt-1.5 inline-flex h-8 cursor-pointer items-center rounded-xl border border-[#E2E8F0] px-2.5 text-xs font-semibold text-[#64748B] hover:border-[#DC2626] hover:text-[#DC2626]"
+                            >
+                              Cho làm lại
+                            </button>
+                          )
+                        ) : null}
                       </td>
                     </tr>
                   ))
@@ -3056,6 +3264,11 @@ export function GradePanel({
                     onAttempt(withComment(exam, activeRow.student, activeRow.attempt, paper, nextComment));
                   }
                   syncTeacherComment(activeRow.student.id, nextComment);
+                  void patchSubmissionScores(exam.id, exam.classId, activeRow.student.id, {
+                    comment: nextComment,
+                  }).then((ok) => {
+                    if (!ok) setErrorToast("Đã lưu trên máy. Chưa ghi được nhận xét lên máy chủ.");
+                  });
                 }}
                 onCopied={(studentId) => sentMarks.mark(`grade:${exam.id}:${studentId}`)}
                 onClose={() => setSlipId(null)}

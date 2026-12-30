@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { deleteStudentEssayFiles } from "@/lib/exam-api";
 import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -145,6 +146,9 @@ export async function PATCH(request: Request, { params }: Params) {
     if (grades === null) return json({ error: "invalid_question_grades" }, 400);
     patch.question_grades = grades;
   }
+  if (essayProvided || hasOwn(body, "questionGrades")) {
+    patch.status = "reviewed";
+  }
 
   if (Object.keys(patch).length === 0) {
     return json({ error: "empty_patch" }, 400);
@@ -252,6 +256,8 @@ export async function DELETE(_request: Request, { params }: Params) {
     if (!deleted.data || deleted.data.length === 0) {
       return json({ error: "not_found" }, 404);
     }
+
+    await deleteStudentEssayFiles(examId, studentId);
 
     return json({ ok: true });
   } catch {

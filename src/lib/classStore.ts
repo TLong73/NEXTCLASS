@@ -68,6 +68,8 @@ export type StoredExam = {
   examFileName?: string;
   examFileType?: "pdf" | "image";
   essay?: unknown;
+  openAt?: string;
+  closeAt?: string;
 };
 
 const VIETNAM_TZ = "Asia/Ho_Chi_Minh";
@@ -972,6 +974,15 @@ export function useClassRoom() {
         attempts: [attempt, ...current.attempts.filter((item) => item.id !== attempt.id)],
       }));
     },
+    deleteAttempt(examId: string, studentId: string) {
+      if (!examId || !studentId) return;
+      update((current) => ({
+        ...current,
+        attempts: current.attempts.filter(
+          (item) => !(item.examId === examId && item.studentId === studentId),
+        ),
+      }));
+    },
     markSent(classId: string, studentId: string, billingPeriod: string, sessionsCount: number, amount: number) {
       update((current) => {
         const id = paymentId(classId, studentId, billingPeriod);
@@ -1229,30 +1240,60 @@ async function flushSupabaseSync() {
   }
 }
 
-async function syncSupabase(state: RoomState) {
+async function syncSupabase(state: RoomState): Promise<boolean> {
   try {
     const supabase = getSupabase();
-    if (!supabase) return;
+    if (!supabase) return false;
     const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) return;
-    await pushWorkspace(supabase, state, userData.user.id);
+    if (!userData.user) return false;
+    return await pushWorkspace(supabase, state, userData.user.id);
   } catch (err) {
     console.warn("[classStore] Đồng bộ Supabase gặp lỗi:", err);
+    return false;
   }
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+/** Đẩy ngay lớp, học sinh và đề lên Supabase. Dùng khi Copy link. */
+export async function flushWorkspaceToServer(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const state = loadRoom();
+  queuedState = state;
+  if (syncTimer !== null) {
+    window.clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  const started = Date.now();
+  while (syncInFlight && Date.now() - started < 8000) {
+    await sleep(40);
+  }
+  return syncSupabase(state);
+}
+
+function toTimestamptz(value?: string): string | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  return parsed.toISOString();
 }
 
 async function pushWorkspace(
   supabase: NonNullable<ReturnType<typeof getSupabase>>,
   state: RoomState,
   userId: string,
-) {
+): Promise<boolean> {
   const { data, error } = await supabase.from("tenants").select("id").eq("owner_id", userId).limit(1);
   if (error) {
     console.warn("[classStore] Không đọc được tenants:", error.message);
-    return;
+    return false;
   }
   const tenantId = data?.[0]?.id;
-  if (!tenantId) return;
+  if (!tenantId) return false;
 
   const tenantPatch: Record<string, string | null> = {
     bank_bin: state.paymentSetup.bankBin,
@@ -1277,7 +1318,7 @@ async function pushWorkspace(
     }
   }
 
-  await syncWorkspaceTables(supabase, state, userId);
+  return syncWorkspaceTables(supabase, state, userId);
 }
 
 async function tryUpsert(
@@ -1298,7 +1339,7 @@ async function syncWorkspaceTables(
   supabase: NonNullable<ReturnType<typeof getSupabase>>,
   state: RoomState,
   userId: string,
-) {
+): Promise<boolean> {
   const classId = (localId: string) => stableUuid(`${userId}:class:${localId}`);
   const studentId = (localClassId: string, localStudentId: string) =>
     stableUuid(`${userId}:student:${localClassId}:${localStudentId}`);
@@ -1325,7 +1366,7 @@ async function syncWorkspaceTables(
       package_size: room.packageSize || 8,
     })),
   );
-  if (!classesOk) return;
+  if (!classesOk) return false;
 
   const studentsOk = await tryUpsert(
     supabase,
@@ -1342,6 +1383,8 @@ async function syncWorkspaceTables(
         remaining_sessions: student.remainingSessions || 0,
       })),
   );
+
+  if (!studentsOk) return false;
 
   if (studentsOk) {
     const sessionsToDelete = Array.from(pendingSessionDeletes.entries());
@@ -1408,7 +1451,7 @@ async function syncWorkspaceTables(
     await tryUpsert(supabase, "attendance", attendance);
   }
 
-  await tryUpsert(
+  return tryUpsert(
     supabase,
     "exams",
     state.exams
@@ -1429,6 +1472,8 @@ async function syncWorkspaceTables(
         exam_file_name: exam.examFileName || null,
         exam_file_type: exam.examFileType || null,
         essay: exam.essay ?? [],
+        open_at: toTimestamptz(exam.openAt),
+        close_at: toTimestamptz(exam.closeAt),
       })),
   );
 

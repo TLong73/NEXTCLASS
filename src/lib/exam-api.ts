@@ -181,6 +181,16 @@ export async function listStudentEssayFiles(examId: string, studentId: string) {
   return { ok: true as const, names };
 }
 
+export async function deleteStudentEssayFiles(examId: string, studentId: string) {
+  const listed = await listStudentEssayFiles(examId, studentId);
+  if (!listed.ok) return { ok: false as const };
+  if (listed.names.length === 0) return { ok: true as const };
+  const paths = listed.names.map((name) => `${examId}/${studentId}/${name}`);
+  const { error } = await admin().storage.from(ESSAY_BUCKET).remove(paths);
+  if (error) return { ok: false as const };
+  return { ok: true as const };
+}
+
 export async function createEssayUploadUrls(input: {
   examId: string;
   studentId: string;

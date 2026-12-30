@@ -3,6 +3,13 @@ import type { StoredExam, StoredStudent } from "@/lib/classStore";
 import type { Choice, SheetAnswers } from "@/lib/grading";
 import { workspaceStudentId } from "@/lib/stable-id";
 
+export type ServerQuestionGrade = {
+  questionId: string;
+  score: number;
+  maxScore?: number;
+  stepFeedback?: string;
+};
+
 export type ServerSubmission = {
   id: string;
   studentId: string;
@@ -15,6 +22,12 @@ export type ServerSubmission = {
     part3?: unknown;
   };
   comment: string;
+  part1Score?: number;
+  part2Score?: number;
+  part3Score?: number;
+  essayScore?: number | null;
+  totalScore?: number;
+  questionGrades?: ServerQuestionGrade[];
 };
 
 export const SEEN_SUBMISSIONS_KEY = "nextclass-seen-submissions";
@@ -53,6 +66,25 @@ function readAnswers(exam: StoredExam, raw: ServerSubmission["answers"]): SheetA
   };
 }
 
+function readQuestionGrades(raw: unknown): ServerQuestionGrade[] {
+  if (!Array.isArray(raw)) return [];
+  const grades: ServerQuestionGrade[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const questionId = typeof rec.questionId === "string" ? rec.questionId.trim() : "";
+    const score = Number(rec.score);
+    if (!questionId || !Number.isFinite(score)) continue;
+    const grade: ServerQuestionGrade = { questionId, score };
+    const maxScore = Number(rec.maxScore);
+    if (Number.isFinite(maxScore)) grade.maxScore = maxScore;
+    const feedback = rec.stepFeedback ?? rec.feedback;
+    if (typeof feedback === "string") grade.stepFeedback = feedback;
+    grades.push(grade);
+  }
+  return grades;
+}
+
 export function attemptFromSubmission(
   exam: StoredExam,
   student: StoredStudent,
@@ -61,6 +93,18 @@ export function attemptFromSubmission(
 ): DemoAttempt | null {
   const sheet = readAnswers(exam, submission.answers ?? {});
   if (!sheet) return null;
+  const reviewed = submission.status === "reviewed" || submission.status === "ai_graded";
+  const previousEssay = previous as
+    | (DemoAttempt & { essayScore?: number | null; essayGrades?: ServerQuestionGrade[] })
+    | null
+    | undefined;
+  const essayScore =
+    reviewed && typeof submission.essayScore === "number" && Number.isFinite(submission.essayScore)
+      ? submission.essayScore
+      : previousEssay?.essayScore;
+  const essayGrades = reviewed
+    ? readQuestionGrades(submission.questionGrades)
+    : previousEssay?.essayGrades ?? [];
   return {
     id: previous?.id ?? `${exam.id}:${student.id}`,
     classId: exam.classId,
@@ -71,7 +115,9 @@ export function attemptFromSubmission(
     comment: previous?.comment ?? (submission.comment || undefined),
     manual: previous?.manual ?? null,
     ...sheet,
-  };
+    ...(typeof essayScore === "number" ? { essayScore } : {}),
+    ...(essayGrades.length > 0 ? { essayGrades } : {}),
+  } as DemoAttempt;
 }
 
 export function attemptsToMerge(input: {
@@ -109,8 +155,12 @@ export function attemptsToMerge(input: {
       JSON.stringify({ part1: existing.part1, part2: existing.part2, part3: existing.part3 }) ===
         JSON.stringify({ part1: mapped.part1, part2: mapped.part2, part3: mapped.part3 });
     const hasNewComment = Boolean(submission.comment) && !existing?.comment;
+    const previousEssay = existing as (DemoAttempt & { essayScore?: number | null }) | null;
+    const nextEssay = mapped as DemoAttempt & { essayScore?: number | null };
+    const essayChanged =
+      typeof nextEssay.essayScore === "number" && previousEssay?.essayScore !== nextEssay.essayScore;
 
-    if (sameSheet && !hasNewComment) continue;
+    if (sameSheet && !hasNewComment && !essayChanged) continue;
     next.push(mapped);
   }
   return next;
