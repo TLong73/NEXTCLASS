@@ -572,12 +572,12 @@ export function UpgradeCard() {
       <p className="font-heading text-lg font-bold text-[#0F172A]">Phần chấm bài nằm trong gói Pro</p>
       <p className="mt-2 text-sm leading-6 text-[#475569]">
         Nâng cấp gói <strong>NextClass Pro</strong> (5.500.000đ/năm đầu, không giới hạn số lớp và học sinh) để mở toàn
-        bộ phân hệ chấm bài bên cạnh lịch dạy, điểm danh và phiếu học phí VietQR của gói Plus:
+        bộ tính năng chấm bài :
       </p>
       <ul className="mt-2.5 list-disc space-y-1.5 pl-5 text-sm leading-6 text-[#334155]">
-        <li>Tạo phiếu đáp án 3 phần chuẩn GDPT 2026 và gửi link nextclass.vn/thi/... qua Zalo cho học sinh làm trên điện thoại.</li>
-        <li>Chấm điểm ngay khi nộp bài (tính sẵn phần Đúng/Sai lũy tiến), thống kê phổ điểm, điểm trung bình và thứ hạng lớp.</li>
-        <li>Xuất và copy ảnh Phiếu báo kết quả kèm nhận xét giáo viên để gửi phụ huynh qua Zalo.</li>
+        <li>Tích hợp chấm trắc nghiệm, AI chấm bài theo lời giải mẫu, ghi lỗi sai và viết nhận xét.</li>
+        <li>Thống kê phổ điểm và xếp hạng từng bài kiểm tra.</li>
+        <li>Tạo phiếu báo điểm cá nhân.</li>
       </ul>
       <p className="mt-2.5 text-xs text-[#64748B]">
         Gia hạn từ năm thứ 2: 2.200.000đ/năm. Giữ nguyên toàn bộ dữ liệu lớp học đã nhập.

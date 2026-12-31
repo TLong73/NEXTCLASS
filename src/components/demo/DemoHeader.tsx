@@ -7,19 +7,22 @@ import { PlanModal } from "@/components/account/PlanModal";
 import { NextClassLogo } from "@/components/NextClassLogo";
 import { useMenuDismiss } from "@/components/ui/MenuSelect";
 import { signOutAccount } from "@/lib/account";
-import { greetingForHour, greetingName, type Honorific } from "@/lib/honorific";
+import { detectHonorific, greetingForHour, greetingName, type Honorific } from "@/lib/honorific";
+
 import { planBadge } from "@/lib/plans";
 
 type AccountMenu = {
   email: string;
   name: string;
   phone: string;
+  honorific?: Honorific | null;
   planTier: string;
   trialEndsAt: string | null;
   subscriptionEndsAt: string | null;
   isAdmin: boolean;
   avatarUrl: string;
 };
+
 
 export function DemoHeader({
   teacher,
@@ -46,7 +49,10 @@ export function DemoHeader({
   const closeMenu = useCallback(() => setOpen(false), []);
   useMenuDismiss(open, menuRef, closeMenu);
 
-  const called = greetingName(account?.name || teacher, honorific);
+  const effectiveHonorific =
+  account?.honorific ?? honorific ?? detectHonorific(account?.name || teacher);
+const called = greetingName(account?.name || teacher, effectiveHonorific);
+
   const title = called ? `${greeting}, ${called}` : greeting;
   const displayAvatar = account?.avatarUrl?.trim() || avatarUrl?.trim() || "";
   const displayEmail = account?.email || email || "Chưa đăng nhập";

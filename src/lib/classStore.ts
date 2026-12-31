@@ -630,6 +630,7 @@ export function loadRoom(): RoomState {
 export function applyAccountPatch(patch: {
   teacherName?: string;
   subject?: string;
+  honorific?: Honorific | null;
   email?: string;
   phone?: string;
   planTier?: PlanTier;
@@ -652,6 +653,7 @@ export function applyAccountPatch(patch: {
       ...current.profile,
       teacherName: patchedName || current.profile.teacherName,
       subject: patch.subject?.trim() || current.profile.subject,
+      honorific: "honorific" in patch ? (patch.honorific ?? undefined) : current.profile.honorific,
       email: patch.email ?? current.profile.email,
       phone: patch.phone ?? current.profile.phone,
       planTier: patch.planTier ?? current.profile.planTier,
@@ -660,7 +662,7 @@ export function applyAccountPatch(patch: {
     nextProfile = {
       teacherName: patchedName,
       subject: patch.subject?.trim() || "Toán",
-      honorific: detectHonorific(patchedName) ?? undefined,
+      honorific: patch.honorific ?? detectHonorific(patchedName) ?? undefined,
       email: patch.email,
       phone: patch.phone,
       planTier: patch.planTier ?? "trial",

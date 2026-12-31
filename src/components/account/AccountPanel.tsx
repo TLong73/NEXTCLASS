@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { BANKS, bankByBin } from "@/lib/banks";
 import { applyAccountPatch } from "@/lib/classStore";
+import { type Honorific } from "@/lib/honorific";
 import { planBadge } from "@/lib/plans";
 import { createClient } from "@/lib/supabase/client";
 import { MenuSelect } from "@/components/ui/MenuSelect";
@@ -12,6 +13,7 @@ type Account = {
   name: string;
   phone: string;
   subject: string;
+  honorific?: Honorific | null;
   planTier: string;
   trialEndsAt: string | null;
   subscriptionEndsAt: string | null;
@@ -21,9 +23,16 @@ type Account = {
 
 const SUBJECTS = ["Toán", "Vật lý", "Hóa học", "Tiếng Anh", "Sinh học", "Ngữ văn"];
 
+const HONORIFIC_OPTIONS: { value: "" | Honorific; label: string }[] = [
+  { value: "thay", label: "Thầy" },
+  { value: "co", label: "Cô" },
+  { value: "", label: "Tự động" },
+];
+
 export function AccountPanel() {
   const [account, setAccount] = useState<Account | null>(null);
   const [name, setName] = useState("");
+  const [honorific, setHonorific] = useState<"" | Honorific>("");
   const [subject, setSubject] = useState("Toán");
   const [phone, setPhone] = useState("");
   const [bankBin, setBankBin] = useState("970436");
@@ -40,6 +49,7 @@ export function AccountPanel() {
         if (!data) return;
         setAccount(data);
         setName(data.name);
+        setHonorific(data.honorific === "thay" || data.honorific === "co" ? data.honorific : "");
         setSubject(data.subject || "Toán");
         setPhone(data.phone);
         setBankBin(data.bankBin || "970436");
@@ -59,8 +69,11 @@ export function AccountPanel() {
         setError("Phiên đăng nhập đã hết. Vào lại từ trang đăng nhập.");
         return;
       }
+      const nextHonorific: Honorific | null =
+        honorific === "thay" || honorific === "co" ? honorific : null;
       const patch = {
         name: name.trim(),
+        honorific: nextHonorific,
         subject,
         phone: phone.trim(),
         bank_bin: bankBin,
@@ -73,6 +86,7 @@ export function AccountPanel() {
       }
       applyAccountPatch({
         teacherName: name.trim(),
+        honorific: nextHonorific ?? undefined,
         subject,
         email: account?.email,
         phone: phone.trim(),
@@ -114,6 +128,32 @@ export function AccountPanel() {
           className="mt-1 h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm"
         />
       </label>
+      <div className="block text-sm font-medium">
+        <p>Danh xưng</p>
+        <div className="mt-1 grid grid-cols-3 gap-2">
+          {HONORIFIC_OPTIONS.map((option) => {
+            const active = honorific === option.value;
+            return (
+              <button
+                key={option.value || "auto"}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setHonorific(option.value)}
+                className={`h-11 rounded-xl border text-sm font-semibold transition ${
+                  active
+                    ? "border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]"
+                    : "border-[#E2E8F0] bg-white text-[#475569] hover:border-[#CBD5E1]"
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-1 text-xs font-normal text-[#64748B]">
+         Chọn &quot;Tự động&quot; nếu dùng tên cơ sở hoặc để hệ thống tự nhận.
+        </p>
+      </div>
       <label className="block text-sm font-medium">
         Môn dạy
         <select value={subject} onChange={(event) => setSubject(event.target.value)} className="mt-1 h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm">

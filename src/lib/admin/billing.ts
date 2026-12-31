@@ -466,15 +466,14 @@ export function computeNextPeriod(opts: {
   let startYmd = parseVnYmd(toVnDateKey(now));
   if (canStack && currentEnd) {
     const endYmd = parseVnYmd(toVnDateKey(currentEnd));
-    if (endYmd) startYmd = addCalendarDaysYmd(endYmd.year, endYmd.month, endYmd.day, 1);
+    if (endYmd) startYmd = endYmd;
   }
   if (!startYmd) {
     const parts = toVnParts(now);
     startYmd = { year: parts.year, month: parts.month, day: parts.day };
   }
 
-  const anniversary = addCalendarMonthsYmd(startYmd.year, startYmd.month, startYmd.day, months);
-  const endYmd = addCalendarDaysYmd(anniversary.year, anniversary.month, anniversary.day, -1);
+  const endYmd = addCalendarMonthsYmd(startYmd.year, startYmd.month, startYmd.day, months);
   const periodStartIso = parseVnDateStartIso(ymdKey(startYmd.year, startYmd.month, startYmd.day));
   const periodEndIso = parseVnDateEndIso(ymdKey(endYmd.year, endYmd.month, endYmd.day));
   return {
@@ -482,6 +481,7 @@ export function computeNextPeriod(opts: {
     periodEndIso: periodEndIso ?? now.toISOString(),
   };
 }
+
 
 export function suggestPlusToProAmount(opts: {
   keepExpiry: boolean;

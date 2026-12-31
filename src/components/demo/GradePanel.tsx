@@ -2222,7 +2222,7 @@ export function GradePanel({
 
           {archiveItems.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[#CBD5E1] py-10 text-center text-xs font-medium text-[#64748B]">
-              {visibleExams.length === 0 ? "Chưa có phiếu trả lời" : "Không tìm thấy phiếu trả lời"}
+              {visibleExams.length === 0 ? "Chưa có đề" : "Không tìm thấy đề"}
             </div>
           ) : (
             <>
@@ -2790,7 +2790,7 @@ export function GradePanel({
 
       {viewMode === "grading" && !exam ? (
         <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white px-4 py-10 text-center">
-          <p className="font-heading text-sm font-bold text-[#0F172A]">Chưa có phiếu trả lời</p>
+          <p className="font-heading text-sm font-bold text-[#0F172A]">Chưa có đề</p>
         </div>
       ) : null}
 

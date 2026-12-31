@@ -1016,8 +1016,23 @@ function resolveActiveRoomCode(
 }
 
 function resolveTeacherShortLabel(teacherName?: string): string {
-  return (teacherName ?? "").trim();
+  const cleaned = (teacherName ?? "").replace(/\s+/g, " ").trim();
+  if (!cleaned || /^lớp\b/i.test(cleaned)) return "";
+
+  const honorificMatch = cleaned.match(/^(thầy|cô)\s+(.+)$/i);
+  if (honorificMatch) {
+    const role =
+      honorificMatch[1].charAt(0).toLocaleUpperCase("vi-VN") +
+      honorificMatch[1].slice(1).toLocaleLowerCase("vi-VN");
+    const nameParts = honorificMatch[2].split(/\s+/).filter(Boolean);
+    const givenName = nameParts.pop() ?? "";
+    if (!givenName) return role;
+    return `${role} ${givenName.charAt(0).toLocaleUpperCase("vi-VN")}${givenName.slice(1).toLocaleLowerCase("vi-VN")}`;
+  }
+
+  return cleaned.length <= 32 ? cleaned : (cleaned.split(/\s+/).pop() ?? "");
 }
+
 
 function containsWholePhrase(text: string, phrase: string): boolean {
   const escaped = phrase.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

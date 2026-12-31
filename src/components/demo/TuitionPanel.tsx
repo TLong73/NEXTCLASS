@@ -451,7 +451,7 @@ export function TuitionPanel({
             className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-xs font-semibold text-[#0F172A] hover:border-[#2563EB] hover:text-[#2563EB]"
           >
             <Settings2 className="h-3.5 w-3.5 text-[#2563EB]" />
-            <span>Cài đặt học phí &amp; QR</span>
+            <span>Cài đặt phiếu học phí</span>
           </button>
           <button
             type="button"
@@ -1167,8 +1167,7 @@ function SettingsModal({
 }
 
 
-// Chỉ lấy tên từ prop `teacher`, không quét DOM hay localStorage.
-function formatTeacherShortLabel(teacher: string): string {
+export function formatTeacherShortLabel(teacher: string): string {
   const cleaned = teacher.replace(/\s+/g, " ").trim();
   if (!cleaned || /^lớp\b/i.test(cleaned)) return "";
 

@@ -26,10 +26,12 @@ interface RemoteAccount {
   email?: string;
   phone?: string;
   subject?: string;
+  honorific?: "thay" | "co" | null;
   planTier?: "trial" | "plus" | "pro" | "plus_yearly" | "pro_yearly";
   trialEndsAt?: string | null;
   avatarUrl?: string;
 }
+
 
 function formatTeacherLabel(teacher: string, honorific?: "thay" | "co" | null): string {
   const normalized = teacher
@@ -110,7 +112,7 @@ export function DemoApp({ initialTab, openClass = false }: { initialTab?: DemoTa
             : current?.trialStartedAt;
 
           const nextSubject = remote?.subject || current?.subject || "Toán";
-          const nextHonorific = current?.honorific ?? detectHonorific(name) ?? undefined;
+          const nextHonorific = remote?.honorific ?? current?.honorific ?? detectHonorific(name) ?? undefined;
           const nextEmail = remote?.email || google?.email || current?.email;
           const nextPhone = remote?.phone ?? current?.phone;
           const nextPlanTier = remote?.planTier || current?.planTier;
